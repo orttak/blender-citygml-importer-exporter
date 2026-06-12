@@ -1,4 +1,5 @@
 import importlib.util
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
@@ -43,6 +44,23 @@ def test_detect_citygml_version_from_namespace_map():
         )
         == "2.0"
     )
+
+
+def test_detect_citygml_version_from_stdlib_elementtree_root():
+    root = ET.fromstring(
+        """
+        <core:CityModel
+            xmlns:core="http://www.opengis.net/citygml/2.0"
+            xmlns:gml="http://www.opengis.net/gml"
+            xmlns:bldg="http://www.opengis.net/citygml/building/2.0">
+            <core:cityObjectMember>
+                <bldg:Building gml:id="b1" />
+            </core:cityObjectMember>
+        </core:CityModel>
+        """
+    )
+
+    assert version_detection.detect_citygml_version(root) == "2.0"
 
 
 def test_detect_citygml_version_from_schema_location():

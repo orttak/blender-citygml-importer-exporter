@@ -454,6 +454,37 @@ def build_geometry(feat_el, default_srs, ref_origin, include_surface_attrs=False
     """
     rx, ry, rz = ref_origin
 
+    _parent_by_id = None
+    if not hasattr(feat_el, "getparent"):
+        _parent_by_id = {}
+        for parent in feat_el.iter():
+            for child in list(parent):
+                _parent_by_id[id(child)] = parent
+
+    def _parent(el):
+        if el is None:
+            return None
+        getparent = getattr(el, "getparent", None)
+        if getparent is not None:
+            try:
+                return getparent()
+            except Exception:
+                return None
+        if _parent_by_id is None:
+            return None
+        return _parent_by_id.get(id(el))
+
+    def _register_parent(child, parent):
+        if _parent_by_id is None or child is None:
+            return
+        _parent_by_id[id(child)] = parent
+        try:
+            for descendant_parent in child.iter():
+                for descendant in list(descendant_parent):
+                    _parent_by_id[id(descendant)] = descendant_parent
+        except Exception:
+            pass
+
     _exclude_root_gml_ids = set()
     _exclude_gml_ids = set()
     if exclude_subtrees:
@@ -487,7 +518,7 @@ def build_geometry(feat_el, default_srs, ref_origin, include_surface_attrs=False
                 cur_gid = ""
             if cur_gid and _norm_id(cur_gid) in _exclude_root_gml_ids:
                 return True
-            cur = cur.getparent() if hasattr(cur, "getparent") else None
+            cur = _parent(cur)
         return False
 
     def _has_excluded_gml_id(el) -> bool:
@@ -573,7 +604,7 @@ def build_geometry(feat_el, default_srs, ref_origin, include_surface_attrs=False
                     M[2][3] += ref_z
                     return M
 
-            cur = cur.getparent() if hasattr(cur, "getparent") else None
+            cur = _parent(cur)
 
         return None
 
@@ -666,11 +697,11 @@ def build_geometry(feat_el, default_srs, ref_origin, include_surface_attrs=False
     # Hilfsfunktion: Finde Surface-Typ-Element in Eltern-Hierarchie
     def _find_surface_parent(poly_el):
         """Sucht in der Eltern-Hierarchie nach einem Surface-Typ-Element (WallSurface, RoofSurface, etc.)"""
-        parent = poly_el.getparent()
+        parent = _parent(poly_el)
         while parent is not None:
             if _is_opening_surface(parent) or _is_con_surface(parent):
                 return parent
-            parent = parent.getparent()
+            parent = _parent(parent)
         return None
 
     def _prefer_label(existing: str | None, candidate: str | None) -> str | None:
@@ -777,10 +808,7 @@ def build_geometry(feat_el, default_srs, ref_origin, include_surface_attrs=False
         if opening_el is None or localname(getattr(opening_el, "tag", "")) not in {"Window", "Door"}:
             return "", ""
 
-        try:
-            parent = opening_el.getparent()
-        except Exception:
-            parent = None
+        parent = _parent(opening_el)
 
         while parent is not None and parent is not feat_el:
             if _is_con_surface(parent) and not _is_opening_surface(parent):
@@ -790,10 +818,7 @@ def build_geometry(feat_el, default_srs, ref_origin, include_surface_attrs=False
                 if (not parent_id_norm) and (parent_local in INSTALL_TYPES):
                     parent_id_norm = f"{feat_id_norm}_{parent_local}_{_stable_hash(parent)}"
                 return parent_id_norm, parent_local
-            try:
-                parent = parent.getparent()
-            except Exception:
-                parent = None
+            parent = _parent(parent)
 
         return "", ""
 
@@ -857,10 +882,7 @@ def build_geometry(feat_el, default_srs, ref_origin, include_surface_attrs=False
         (BuildingPart/BridgePart/TunnelPart/Installation/Furniture/...),
         return stable metadata for export-side reconstruction.
         """
-        try:
-            parent = poly_el.getparent()
-        except Exception:
-            parent = None
+        parent = _parent(poly_el)
 
         while parent is not None and parent is not feat_el:
             ln = localname(getattr(parent, "tag", ""))
@@ -880,10 +902,7 @@ def build_geometry(feat_el, default_srs, ref_origin, include_surface_attrs=False
                 if sub_name:
                     attrs["cgml3_subfeature_name"] = sub_name
                 return attrs
-            try:
-                parent = parent.getparent()
-            except Exception:
-                parent = None
+            parent = _parent(parent)
 
         return {}
 
@@ -979,6 +998,7 @@ def build_geometry(feat_el, default_srs, ref_origin, include_surface_attrs=False
                     continue
                 geom_copy = copy.deepcopy(geom_src)
                 rel.append(geom_copy)
+                _register_parent(geom_copy, rel)
 
 
     # ------------------------------------------------------------
@@ -1082,7 +1102,7 @@ def build_geometry(feat_el, default_srs, ref_origin, include_surface_attrs=False
             continue
         # LOD filter - check parent element
         if lod_filter is not None:
-            parent = ms.getparent()
+            parent = _parent(ms)
             if parent is not None:
                 parent_tag = localname(parent.tag)
                 if parent_tag.startswith("lod"):
@@ -1187,7 +1207,7 @@ def build_geometry(feat_el, default_srs, ref_origin, include_surface_attrs=False
             continue
         # LOD filter - check parent element
         if lod_filter is not None:
-            parent = solid.getparent()
+            parent = _parent(solid)
             if parent is not None:
                 parent_tag = localname(parent.tag)
                 if parent_tag.startswith("lod"):
@@ -1571,45 +1591,54 @@ def build_geometry_hierarchical(feat_el, default_srs, ref_origin, include_surfac
     
     # Klone das Feature-Element
     feat_outer_only = copy.deepcopy(feat_el)
+
+    def _parent_map(root_el):
+        parents = {}
+        for parent_el in root_el.iter():
+            for child_el in list(parent_el):
+                parents[id(child_el)] = parent_el
+        return parents
+
+    def _remove_from_parent(root_el, child_el, parents=None):
+        parent = None
+        getparent = getattr(child_el, "getparent", None)
+        if getparent is not None:
+            try:
+                parent = getparent()
+            except Exception:
+                parent = None
+        if parent is None:
+            if parents is None:
+                parents = _parent_map(root_el)
+            parent = parents.get(id(child_el))
+        if parent is not None:
+            parent.remove(child_el)
     
     # Entferne alle interiorRoom, interiorFurniture, roomInstallation Elemente UND lod4Solid
+    outer_parents = _parent_map(feat_outer_only)
     for room_el in feat_outer_only.findall(".//bldg:interiorRoom", NS):
-        parent = room_el.getparent()
-        if parent is not None:
-            parent.remove(room_el)
+        _remove_from_parent(feat_outer_only, room_el, outer_parents)
     
     for furn_el in feat_outer_only.findall(".//bldg:interiorFurniture", NS):
-        parent = furn_el.getparent()
-        if parent is not None:
-            parent.remove(furn_el)
+        _remove_from_parent(feat_outer_only, furn_el, outer_parents)
 
     # Entferne BuildingParts aus dem Parent, damit deren Geometrie nicht in der OuterShell landet
     for part_container in feat_outer_only.findall(".//bldg:consistsOfBuildingPart", NS):
-        parent = part_container.getparent()
-        if parent is not None:
-            parent.remove(part_container)
+        _remove_from_parent(feat_outer_only, part_container, outer_parents)
 
     # Entferne BuildingInstallations aus dem Parent, damit deren Geometrie nicht in der OuterShell landet
     for inst_container in feat_outer_only.findall(".//bldg:outerBuildingInstallation", NS):
-        parent = inst_container.getparent()
-        if parent is not None:
-            parent.remove(inst_container)
+        _remove_from_parent(feat_outer_only, inst_container, outer_parents)
     for inst_container in feat_outer_only.findall(".//bldg:interiorBuildingInstallation", NS):
-        parent = inst_container.getparent()
-        if parent is not None:
-            parent.remove(inst_container)
+        _remove_from_parent(feat_outer_only, inst_container, outer_parents)
     
     # WICHTIG: Entferne lod4Solid (vermeidet Duplikate, da boundedBy dieselben Surfaces enthält)
     for solid_el in feat_outer_only.findall(".//bldg:lod4Solid", NS):
-        parent = solid_el.getparent()
-        if parent is not None:
-            parent.remove(solid_el)
+        _remove_from_parent(feat_outer_only, solid_el, outer_parents)
     
     # WICHTIG: Entferne Openings (Door/Window) – diese werden separat extrahiert
     for opening_el in feat_outer_only.findall(".//bldg:opening", NS):
-        parent = opening_el.getparent()
-        if parent is not None:
-            parent.remove(opening_el)
+        _remove_from_parent(feat_outer_only, opening_el, outer_parents)
     
     # Injiziere synthetische gml:ids auf BoundarySurfaces ohne gml:id
     # (nötig damit build_geometry surface_id_by_poly_id korrekt befüllt)
@@ -1805,22 +1834,17 @@ def build_geometry_hierarchical(feat_el, default_srs, ref_origin, include_surfac
         
         # Klone Room-Element und entferne lod4Solid
         room_el_copy = copy.deepcopy(room_el)
+        room_parents = _parent_map(room_el_copy)
         for solid_el in room_el_copy.findall(".//bldg:lod4Solid", NS):
-            parent = solid_el.getparent()
-            if parent is not None:
-                parent.remove(solid_el)
+            _remove_from_parent(room_el_copy, solid_el, room_parents)
         
         # Entferne auch Furniture/Installations (werden separat verarbeitet)
         # Hinweis: interiorFurniture ist der Container, BuildingFurniture ist das Kind
         for furn_container in room_el_copy.findall(".//bldg:interiorFurniture", NS):
-            parent = furn_container.getparent()
-            if parent is not None:
-                parent.remove(furn_container)
+            _remove_from_parent(room_el_copy, furn_container, room_parents)
         
         for inst_container in room_el_copy.findall(".//bldg:roomInstallation", NS):
-            parent = inst_container.getparent()
-            if parent is not None:
-                parent.remove(inst_container)
+            _remove_from_parent(room_el_copy, inst_container, room_parents)
         
         # Injiziere synthetische gml:ids auf BoundarySurfaces ohne gml:id
         _room_synth_ids = {}  # bb_index → synth_id

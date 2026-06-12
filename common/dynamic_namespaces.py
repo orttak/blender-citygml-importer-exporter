@@ -23,6 +23,25 @@ except ImportError:
 import re
 
 
+def _get_namespace_map(root_element: Any) -> Dict[Optional[str], str]:
+    """Return namespace URI map for both lxml and stdlib ElementTree roots."""
+    nsmap = getattr(root_element, "nsmap", None)
+    if nsmap is not None:
+        return dict(nsmap)
+
+    namespaces: Dict[Optional[str], str] = {}
+    for elem in root_element.iter():
+        tag = getattr(elem, "tag", "")
+        if isinstance(tag, str) and tag.startswith("{") and "}" in tag:
+            uri = tag[1:].split("}", 1)[0]
+            namespaces.setdefault(f"ns{len(namespaces)}", uri)
+        for attr in getattr(elem, "attrib", {}):
+            if isinstance(attr, str) and attr.startswith("{") and "}" in attr:
+                uri = attr[1:].split("}", 1)[0]
+                namespaces.setdefault(f"ns{len(namespaces)}", uri)
+    return namespaces
+
+
 class DynamicNamespaceManager:
     """
     Verwaltet Namespaces dynamisch basierend auf der Input-Datei.
@@ -39,7 +58,7 @@ class DynamicNamespaceManager:
             root_element: XML Root (CityModel)
         """
         self.root = root_element
-        self.nsmap = root_element.nsmap or {}
+        self.nsmap = _get_namespace_map(root_element)
         
         # Erkenne Version
         from .version_detection import detect_citygml_version
