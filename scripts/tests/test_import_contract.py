@@ -11,7 +11,8 @@ from dataclasses import dataclass
 
 import bpy
 
-ADDON_MODULE = "citygml_importer_exporter"
+sys.path.insert(0, os.path.dirname(__file__))
+from addon_test_utils import ensure_addon_enabled
 
 
 @dataclass(frozen=True)
@@ -41,13 +42,7 @@ def _reset_scene():
 
 
 def _ensure_addon_enabled() -> tuple[bool, str]:
-    if ADDON_MODULE in bpy.context.preferences.addons:
-        return True, "enabled"
-    try:
-        bpy.ops.preferences.addon_enable(module=ADDON_MODULE)
-    except Exception as e:
-        return False, f"addon_enable failed: {e}"
-    return True, "enabled"
+    return ensure_addon_enabled()
 
 
 def _object_custom_prop(obj, key: str) -> str:

@@ -1,9 +1,9 @@
 """
-Test: CityGML Import (alle Feature-Type-Ordner)
-Durchsucht test_files/ nach Unterordnern mit .gml-Dateien und importiert jede einzeln.
-Jede Datei wird in einer frischen Blender-Szene importiert.
+Test: CityGML import for all feature-type fixture folders.
+Scans test_files/ for subfolders with .gml files and imports each file separately.
+Each file is imported into a fresh Blender scene.
 
-Aufruf:
+Usage:
   blender --background --addons citygml_importer_exporter --python scripts/tests/test_import.py -- --dir test_files
 """
 import argparse
@@ -12,7 +12,8 @@ import sys
 
 import bpy
 
-ADDON_MODULE = "citygml_importer_exporter"
+sys.path.insert(0, os.path.dirname(__file__))
+from addon_test_utils import ensure_addon_enabled
 
 
 def _extract_blender_args() -> list[str]:
@@ -22,13 +23,13 @@ def _extract_blender_args() -> list[str]:
 
 
 def _collect_gml_files(base_dir: str) -> list[str]:
-    """Sammelt alle .gml-Dateien aus Unterordnern von base_dir."""
+    """Collect all .gml files from direct subfolders of base_dir."""
     gml_files = []
     for entry in sorted(os.listdir(base_dir)):
         subdir = os.path.join(base_dir, entry)
         if not os.path.isdir(subdir):
             continue
-        # Überspringe Appearance-Ordner
+        # Skip generated appearance folders.
         if entry.lower() == "appearance":
             continue
         for fname in sorted(os.listdir(subdir)):
@@ -38,22 +39,19 @@ def _collect_gml_files(base_dir: str) -> list[str]:
 
 
 def _reset_scene():
-    """Löscht alle Objekte, Meshes, Collections für einen frischen Import."""
+    """Reset Blender to an empty scene before each import."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 
 def _import_single_file(filepath: str) -> tuple[bool, str]:
-    """Importiert eine einzelne GML-Datei und gibt (success, message) zurück."""
+    """Import a single GML file and return (success, message)."""
     _reset_scene()
 
-    # Add-on sicherstellen
-    if ADDON_MODULE not in bpy.context.preferences.addons:
-        try:
-            bpy.ops.preferences.addon_enable(module=ADDON_MODULE)
-        except Exception as e:
-            return False, f"addon_enable fehlgeschlagen: {e}"
+    ok, msg = ensure_addon_enabled()
+    if not ok:
+        return False, msg
 
-    # XSD-Validierung deaktivieren
+    # Disable XSD validation for fixture import tests.
     bpy.context.scene.cgml3.xsd_validate = False
 
     objects_before = len(bpy.data.objects)
@@ -65,34 +63,34 @@ def _import_single_file(filepath: str) -> tuple[bool, str]:
             import_appearance=True,
         )
     except RuntimeError as e:
-        return False, f"Import-Exception: {e}"
+        return False, f"Import exception: {e}"
 
     if "FINISHED" not in result:
-        return False, f"Import nicht erfolgreich: {result}"
+        return False, f"Import did not finish: {result}"
 
     imported_count = len(bpy.data.objects) - objects_before
     if imported_count <= 0:
-        return False, "Keine Objekte importiert"
+        return False, "No objects imported"
 
-    return True, f"{imported_count} Objekt(e) importiert"
+    return True, f"{imported_count} object(s) imported"
 
 
 def main():
-    parser = argparse.ArgumentParser(description="CityGML Import Test (alle Feature-Typen)")
-    parser.add_argument("--dir", required=True, help="Basis-Verzeichnis mit Feature-Typ-Unterordnern")
+    parser = argparse.ArgumentParser(description="CityGML import test for all feature types")
+    parser.add_argument("--dir", required=True, help="Base directory with feature-type subfolders")
     args = parser.parse_args(_extract_blender_args())
 
     base_dir = os.path.abspath(args.dir)
     if not os.path.isdir(base_dir):
-        print(f"[TEST] FEHLER: Verzeichnis nicht gefunden: {base_dir}")
+        print(f"[TEST] ERROR: Directory not found: {base_dir}")
         sys.exit(1)
 
     gml_files = _collect_gml_files(base_dir)
     if not gml_files:
-        print(f"[TEST] FEHLER: Keine .gml-Dateien in Unterordnern von {base_dir}")
+        print(f"[TEST] ERROR: No .gml files found below subfolders of {base_dir}")
         sys.exit(1)
 
-    print(f"[TEST] Import-Test: {len(gml_files)} Dateien gefunden")
+    print(f"[TEST] Import test: {len(gml_files)} files found")
     print("=" * 60)
 
     passed = 0
@@ -111,15 +109,15 @@ def main():
             print(f"  FAIL  {rel_path} ({msg})")
 
     print("=" * 60)
-    print(f"[TEST] Ergebnis: {passed} bestanden, {failed} fehlgeschlagen, {passed + failed} gesamt")
+    print(f"[TEST] Result: {passed} passed, {failed} failed, {passed + failed} total")
 
     if failures:
-        print("\n[TEST] Fehlgeschlagene Dateien:")
+        print("\n[TEST] Failed files:")
         for rel_path, msg in failures:
             print(f"  - {rel_path}: {msg}")
         sys.exit(1)
 
-    print("[TEST] OK - Alle Imports erfolgreich")
+    print("[TEST] OK - All imports succeeded")
     sys.exit(0)
 
 

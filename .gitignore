@@ -12,6 +12,10 @@ test_files/*/Appearance/
 
 # --- DevOps documentation (not part of add-on) ---
 devops-how-to-master/
+docs/development/
+
+# --- Local workspace symlink ---
+blender-citygml-importer-exporter
 
 # --- Downloaded Python dependencies (fetched by CI) ---
 python_deps/
