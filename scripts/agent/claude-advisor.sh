@@ -28,6 +28,7 @@ echo "[claude-advisor] prompt=$PROMPT_LABEL"
 
 claude \
     --model "$MODEL" \
+    --dangerously-skip-permissions \
     -p "$PROMPT"
 
 EXIT_CODE=$?
