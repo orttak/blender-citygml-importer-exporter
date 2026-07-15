@@ -4790,7 +4790,7 @@ def export_blender_to_citygml3(
                 wants_tunnel = (ns_prefix == "tun")
                 feature_local = _lname(feature_el.tag)
 
-                if feature_local in _INSTALLATION_FEATURES_V2:
+                if feature_local in _INSTALLATION_FEATURES_V2 or ns_prefix == "frn":
                     original_index = {id(k): i for i, k in enumerate(kids)}
 
                     def _installation_order(child):
@@ -5586,7 +5586,7 @@ def export_blender_to_citygml3(
                     # CityGML 2.0 Schema-Reihenfolge für frn:CityFurniture:
                     # 1. boundedBy (bereits geschrieben durch _envelope_elem)
                     # 2. creationDate (bereits geschrieben oben, direkt nach boundedBy)
-                    # 3. class, function, usage (HIER)
+                    # 3. class, function, usage (bereits geschrieben durch write_feature_type_attributes_cityfurniture)
                     # 4. Generic Attributes (bereits geschrieben durch _write_generics)
                     # 5. lod*ImplicitRepresentation / lod*Geometry
 
@@ -5594,101 +5594,54 @@ def export_blender_to_citygml3(
                     # (siehe Code nach _envelope_elem)
                     # Daher NICHT nochmal hier schreiben!
 
-                    # (Optional) CityFurniture hat in CityGML2 typ. class/function/usage – nur wenn vorhanden
-                    # (Import.gml kann das enthalten oder nicht; die Reihenfolge wäre vor lod*Geometry/lod*Implicit)
-                    for key, tag in (
-                        ("frn:class", "class"),
-                        ("frn:function", "function"),
-                        ("frn:usage", "usage"),
-                    ):
-                        v = obj.get(key) if hasattr(obj, "get") else None
-                        if v is None:
-                            continue
-                        # Listen unterstützen (mehrfach vorkommend)
-                        if isinstance(v, (list, tuple)):
-                            for it in v:
-                                if it is not None and str(it).strip():
-                                    SubElement(elem, Q("frn", tag)).text = str(it).strip()
-                        else:
-                            if str(v).strip():
-                                SubElement(elem, Q("frn", tag)).text = str(v).strip()
+                    # HINWEIS: class/function/usage werden bereits weiter oben durch
+                    # write_feature_type_attributes_cityfurniture() geschrieben (vor Generic
+                    # Attributes / Geometrie, wie es die Schema-Reihenfolge verlangt).
+                    # NICHT nochmal hier schreiben (sonst Duplikate + falsche Reihenfolge)!
 
                     # Generic Attributes (gen:*) werden bereits durch _write_generics() geschrieben
                     # WICHTIG: NICHT nochmal hier schreiben (sonst Duplikate)!
                     # _write_generic_attributes(elem, _get_generic_attributes_for_export(obj, target="OBJECT"))
 
-                    # Geometrie unter frn:lodXImplicitRepresentation
-                    lod_tag = f"lod{lod_level}ImplicitRepresentation"
+                    # Regular CityFurniture mesh geometry belongs under
+                    # frn:lodXGeometry. The implicit export path above handles
+                    # objects explicitly marked as ImplicitGeometry.
+                    lod_tag = f"lod{lod_level}Geometry"
                     lod_elem = SubElement(elem, Q("frn", lod_tag))
+                    ms_id = f"UUID_{uuid4()}"
+                    for polys in geom_buf.values():
+                        for gp in polys:
+                            if gp.get("ms_id"):
+                                ms_id = str(gp["ms_id"])
+                                break
+                        else:
+                            continue
+                        break
+                    ms = SubElement(lod_elem, Q("gml", "MultiSurface"), {GML_ID: ms_id})
 
-                    # CityGML2: ImplicitGeometry ist core-Element, im Import.gml unpräfixiert → literal schreiben
-                    imp = SubElement(lod_elem, "ImplicitGeometry")
-
-                    # transformationMatrix (1.0..16)
-                    tm = SubElement(imp, "transformationMatrix")
-                    tm.text = (getattr(obj, "transformationMatrix", None) or 
-                        obj.get("transformationMatrix", "1 0 0 0  0 1 0 0  0 0 1 0  0 0 0 1"))
-
-                    # WICHTIG: Reihenfolge: relativeGMLGeometry VOR referencePoint
-                    # Wenn du für Instanzen xlink:href nutzt, dann setze das Attribut hier.
-                    # Sonst: schreibe inline MultiSurface wie bisher.
-                    # relativeGMLGeometry (ms nur bei Inline-Geometrie)
-                    rel = SubElement(imp, "relativeGMLGeometry")
-
-                    ms = None  # <-- WICHTIG: immer initialisieren
-
-                    href = (
-                        getattr(obj, "relativeGMLGeometry_href", None)
-                        or obj.get("relativeGMLGeometry_href")
-                    )
-
-                    if href:
-                        # Instanz verweist nur auf Prototyp → KEIN Inline-MultiSurface schreiben
-                        rel.set(Q("xlink", "href"), str(href))
-                    else:
-                        # Inline MultiSurface schreiben
-                        ms_id = (
-                            getattr(obj, "implicit_ms_id", None)
-                            or obj.get("implicit_ms_id")
-                            or f"UUID_{uuid4()}"
-                        )
-                        ms = SubElement(rel, Q("gml", "MultiSurface"), {GML_ID: str(ms_id)})
-
-                        for polys in geom_buf.values():
-                            for gp in polys:
-                                # Handle MultiSurface groups
-                                if gp.get("is_multisurface"):
-                                    for poly in gp.get("polygons", []):
-                                        write_polygon_with_ring_ids(
-                                            parent_ms=ms,
-                                            poly_gid=_get_poly_gid(poly),
-                                            exterior_ring=poly["ext_xyz"],
-                                            interior_rings=poly["int_xyz"] if poly.get("int_xyz") else None,
-                                            srs_name=srs_name,
-                                            exterior_ring_id=poly["ext_id"],
-                                            interior_ring_ids=poly["int_ids"] if poly.get("int_ids") else None,
-                                        )
-                                else:
-                                    # Handle single polygons
+                    for polys in geom_buf.values():
+                        for gp in polys:
+                            if gp.get("is_multisurface"):
+                                for poly in gp.get("polygons", []):
                                     write_polygon_with_ring_ids(
                                         parent_ms=ms,
-                                        poly_gid=_get_poly_gid(gp),
-                                        exterior_ring=gp["ext_xyz"],
-                                        interior_rings=gp["int_xyz"] if gp.get("int_xyz") else None,
+                                        poly_gid=_get_poly_gid(poly),
+                                        exterior_ring=poly["ext_xyz"],
+                                        interior_rings=poly["int_xyz"] if poly.get("int_xyz") else None,
                                         srs_name=srs_name,
-                                        exterior_ring_id=gp["ext_id"],
-                                        interior_ring_ids=gp["int_ids"] if gp.get("int_ids") else None,
+                                        exterior_ring_id=poly["ext_id"],
+                                        interior_ring_ids=poly["int_ids"] if poly.get("int_ids") else None,
                                     )
-
-                    # referencePoint NACH relativeGMLGeometry
-                    ref = SubElement(imp, "referencePoint")
-                    pt = SubElement(ref, Q("gml", "Point"))
-                    pos = SubElement(pt, Q("gml", "pos"))
-                    pos.set("srsDimension", "3")
-                    # Wenn du world/origin already abziehst: hier den lokalen Punkt.
-                    # Wenn du den echten Weltpunkt willst: entsprechend rechnen.
-                    ref_point = getattr(obj, "referencePoint", None) or obj.get("referencePoint") or "0 0 0"
-                    pos.text = str(ref_point).strip()
+                            else:
+                                write_polygon_with_ring_ids(
+                                    parent_ms=ms,
+                                    poly_gid=_get_poly_gid(gp),
+                                    exterior_ring=gp["ext_xyz"],
+                                    interior_rings=gp["int_xyz"] if gp.get("int_xyz") else None,
+                                    srs_name=srs_name,
+                                    exterior_ring_id=gp["ext_id"],
+                                    interior_ring_ids=gp["int_ids"] if gp.get("int_ids") else None,
+                                )
 
                 elif (ns_key, local_name) == ("veg", "SolitaryVegetationObject"):
                     elem = feature  # <veg:SolitaryVegetationObject>
@@ -6162,7 +6115,7 @@ def export_blender_to_citygml3(
         ):
             _write_specific_attributes(feature, obj)
 
-        if local_name in _INSTALLATION_FEATURES_V2:
+        if local_name in _INSTALLATION_FEATURES_V2 or (ns_key, local_name) == ("frn", "CityFurniture"):
             _reorder_children_for_xsd(feature, ns_prefix=ns_key)
 
         obj_eval.to_mesh_clear()

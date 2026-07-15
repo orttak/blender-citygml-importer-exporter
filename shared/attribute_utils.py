@@ -156,22 +156,23 @@ def write_measurement_with_uom(feature_el, obj_, namespace, element_name, value_
         el.set("uom", str(uom).strip())
 
 
-def write_boolean_attribute(feature_el, obj_, namespace, element_name, property_key):
+def write_boolean_attribute(feature_el, obj_, namespace, element_name, property_key, version="3.0"):
     """
     Write boolean attribute.
-    
+
     Args:
         feature_el: XML element to write to
         obj_: Blender object with custom properties
         namespace: Namespace prefix
         element_name: Name of the boolean element
         property_key: Property key for the boolean value
+        version: CityGML version ('2.0' or '3.0')
     """
     value = obj_.get(property_key, None)
     if value is not None:
         bool_val = parse_boolean_attribute(value)
         if bool_val is not None:
-            el = SubElement(feature_el, Q(namespace, element_name))
+            el = SubElement(feature_el, Q(namespace, element_name, version=version))
             el.text = "true" if bool_val else "false"
 
 
@@ -282,10 +283,10 @@ def write_feature_type_attributes_bridge(feature_el, obj_, namespace, version="2
         (f"{namespace}:class", "class"),
         (f"{namespace}:function", "function"),
         (f"{namespace}:usage", "usage"),
-    ])
-    
+    ], version=version)
+
     # isMovable (boolean)
-    write_boolean_attribute(feature_el, obj_, namespace, "isMovable", f"{namespace}:isMovable")
+    write_boolean_attribute(feature_el, obj_, namespace, "isMovable", f"{namespace}:isMovable", version=version)
 
 
 def write_feature_type_attributes_tunnel(feature_el, obj_, namespace, version="2.0"):
@@ -302,7 +303,7 @@ def write_feature_type_attributes_tunnel(feature_el, obj_, namespace, version="2
         (f"{namespace}:class", "class"),
         (f"{namespace}:function", "function"),
         (f"{namespace}:usage", "usage"),
-    ])
+    ], version=version)
 
 
 def write_feature_type_attributes_waterbody(feature_el, obj_, namespace, version="2.0"):
@@ -320,7 +321,7 @@ def write_feature_type_attributes_waterbody(feature_el, obj_, namespace, version
         (f"{namespace}:function", "function"),
         (f"{namespace}:usage", "usage"),
         (f"{namespace}:waterLevel", "waterLevel"),
-    ])
+    ], version=version)
 
 
 def write_feature_type_attributes_vegetation(feature_el, obj_, namespace, version="2.0"):
@@ -380,7 +381,7 @@ def write_feature_type_attributes_cityfurniture(feature_el, obj_, namespace, ver
         (f"{namespace}:class", "class"),
         (f"{namespace}:function", "function"),
         (f"{namespace}:usage", "usage"),
-    ])
+    ], version=version)
 
 
 def write_feature_type_attributes_landuse(feature_el, obj_, namespace, version="2.0"):
@@ -397,7 +398,7 @@ def write_feature_type_attributes_landuse(feature_el, obj_, namespace, version="
         (f"{namespace}:class", "class"),
         (f"{namespace}:function", "function"),
         (f"{namespace}:usage", "usage"),
-    ])
+    ], version=version)
 
 
 def write_feature_type_attributes_transportation(feature_el, obj_, namespace, version="2.0"):
@@ -414,7 +415,7 @@ def write_feature_type_attributes_transportation(feature_el, obj_, namespace, ve
         (f"{namespace}:class", "class"),
         (f"{namespace}:function", "function"),
         (f"{namespace}:usage", "usage"),
-    ])
+    ], version=version)
 
 
 def write_feature_type_attributes_hollowspace(feature_el, obj_, namespace, version="3.0"):
