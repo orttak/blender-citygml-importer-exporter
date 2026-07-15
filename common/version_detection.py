@@ -21,6 +21,25 @@ except ImportError:
     import xml.etree.ElementTree as etree
 
 
+def _get_namespace_map(root: Any) -> dict:
+    """Return namespace URI map for lxml and stdlib ElementTree elements."""
+    nsmap = getattr(root, "nsmap", None)
+    if nsmap is not None:
+        return dict(nsmap)
+
+    namespaces = {}
+    for elem in root.iter():
+        tag = getattr(elem, "tag", "")
+        if isinstance(tag, str) and tag.startswith("{") and "}" in tag:
+            uri = tag[1:].split("}", 1)[0]
+            namespaces.setdefault(f"ns{len(namespaces)}", uri)
+        for attr in getattr(elem, "attrib", {}):
+            if isinstance(attr, str) and attr.startswith("{") and "}" in attr:
+                uri = attr[1:].split("}", 1)[0]
+                namespaces.setdefault(f"ns{len(namespaces)}", uri)
+    return namespaces
+
+
 def detect_citygml_version(root: Any) -> Literal['2.0', '3.0', 'unknown']:
     """
     Erkennt CityGML-Version aus Namespace oder schemaLocation.
@@ -44,7 +63,7 @@ def detect_citygml_version(root: Any) -> Literal['2.0', '3.0', 'unknown']:
     """
     # 1. Check Namespace-Map
     # Note: Some CityGML 2.0 files omit the "core" prefix or use default namespaces.
-    nsmap = root.nsmap
+    nsmap = _get_namespace_map(root)
     
     # Check for CityGML 3.0 Core Namespace
     if 'http://www.opengis.net/citygml/3.0' in nsmap.values():
@@ -110,7 +129,7 @@ def get_version_info(root: Any) -> dict:
             - detected_modules: Liste erkannter CityGML-Module
     """
     version = detect_citygml_version(root)
-    nsmap = root.nsmap
+    nsmap = _get_namespace_map(root)
     
     # Detect GML Version
     gml_version = 'unknown'

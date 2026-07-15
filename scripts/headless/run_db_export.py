@@ -305,8 +305,8 @@ def _build_export_operator_kwargs(args: argparse.Namespace, resolved_import_mode
     if args.pre_delete_existing_features:
         missing_props = ", ".join(missing_optional_props)
         _fail(
-            "Die geladene CityGML-Add-on-Version unterstuetzt die angeforderten DB-Export-Optionen nicht "
-            f"({missing_props}). Wahrscheinlich ist in Blender eine aeltere Add-on-Version registriert als im Workspace."
+            "The loaded CityGML add-on version does not support the requested DB export options "
+            f"({missing_props}). Blender likely has an older add-on version registered than the workspace."
         )
 
     print(
@@ -360,13 +360,13 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--pre-delete-existing-features",
         action="store_true",
-        help="Loescht oder terminiert vorhandene DB-Features zuerst separat per GML-ID und importiert danach normal.",
+        help="Delete or terminate existing DB features first by GML ID, then run the normal import.",
     )
     parser.add_argument(
         "--pre-delete-mode",
         choices=("delete", "terminate"),
         default="delete",
-        help="Modus fuer den separaten Vorab-Delete-Schritt.",
+        help="Mode for the separate pre-delete step.",
     )
     parser.add_argument("--import-threads", type=int, default=0)
     parser.add_argument("--import-compute-extent", action="store_true")
@@ -383,19 +383,19 @@ def _parse_args() -> argparse.Namespace:
         "--with-appearances",
         dest="import_no_appearances",
         action="store_false",
-        help="Exportiert mit Appearance/Texturen in die DB-Importphase hinein (Standard).",
+        help="Include appearance/textures in the DB import phase (default).",
     )
     appearance_group.add_argument(
         "--no-appearances",
         dest="import_no_appearances",
         action="store_true",
-        help="Ueberspringt Appearance/Texturen beim DB-Import der exportierten CityGML-Datei.",
+        help="Skip appearance/textures during DB import of the exported CityGML file.",
     )
     appearance_group.add_argument(
         "--import-no-appearances",
         dest="import_no_appearances",
         action="store_true",
-        help="Rueckwaertskompatibler Alias fuer --no-appearances.",
+        help="Backward-compatible alias for --no-appearances.",
     )
     parser.set_defaults(import_no_appearances=False)
     parser.add_argument("--import-appearance-themes", default="")
@@ -408,19 +408,19 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--respect-scene-import-filters",
         action="store_true",
-        help="Uebernimmt Feature-Typ-, GML-ID- und BBox-Importfilter aus der Blend-Szene. Standardmaessig sind diese im Headless-db-export deaktiviert.",
+        help="Use feature-type, GML-ID, and BBox import filters from the Blend scene. Disabled by default for headless db-export.",
     )
 
     existing_group = parser.add_mutually_exclusive_group()
     existing_group.add_argument(
         "--overwrite-existing",
         action="store_true",
-        help="Loescht vorhandene DB-Features und importiert die exportierten Daten neu (Alias fuer --import-mode delete).",
+        help="Delete existing DB features and import the exported data again (alias for --import-mode delete).",
     )
     existing_group.add_argument(
         "--skip-existing",
         action="store_true",
-        help="Ueberspringt bereits vorhandene DB-Features (Alias fuer --import-mode skip).",
+        help="Skip DB features that already exist (alias for --import-mode skip).",
     )
 
     parser.add_argument("--citydb-exe", default="")
@@ -441,17 +441,17 @@ def _fail(message: str, code: int = 1) -> None:
 def _validate_import_combination(args: argparse.Namespace, resolved_import_mode: str) -> None:
     if getattr(args, "pre_delete_existing_features", False) and resolved_import_mode in {"delete", "terminate"}:
         _fail(
-            "--pre-delete-existing-features kann nicht mit --overwrite-existing oder --import-mode delete/terminate kombiniert werden. "
-            "Verwenden Sie fuer den anschliessenden Import import_all oder skip."
+            "--pre-delete-existing-features cannot be combined with --overwrite-existing or --import-mode delete/terminate. "
+            "Use import_all or skip for the following import."
         )
 
     if resolved_import_mode != "delete" or args.import_no_appearances:
         return
 
     _fail(
-        "--overwrite-existing/--import-mode delete kann mit Appearance nicht sicher verwendet werden: "
-        "citydb-tool v5 importiert in diesem Modus keine app:Appearance-Eintraege. "
-        "Loeschen oder terminieren Sie vorhandene Features zuerst separat und starten Sie den Export danach ohne delete-Modus.")
+        "--overwrite-existing/--import-mode delete cannot be used safely with appearance: "
+        "citydb-tool v5 does not import app:Appearance entries in this mode. "
+        "Delete or terminate existing features first in a separate step, then start the export without delete mode.")
 
 
 def _latest_text_log(prefixes: tuple[str, ...]) -> str:

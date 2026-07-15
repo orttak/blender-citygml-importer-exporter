@@ -2,13 +2,13 @@
 setlocal enabledelayedexpansion
 REM ============================================================================
 REM Blender Add-on Tests - Runner Script
-REM Führt alle Tests in getrennten Blender-Prozessen aus.
+REM Runs all tests in separate Blender processes.
 REM
-REM Voraussetzungen:
-REM   - Blender muss im PATH sein oder BLENDER_EXE gesetzt
-REM   - Das Add-on muss im Blender-Addons-Pfad installiert sein
+REM Requirements:
+REM   - Blender must be available in PATH, or BLENDER_EXE must be set
+REM   - The add-on must be installed in Blender's add-ons path
 REM
-REM Aufruf:
+REM Usage:
 REM   scripts\tests\run_tests.bat
 REM   scripts\tests\run_tests.bat "C:\Program Files\Blender Foundation\Blender 5.0\blender.exe"
 REM ============================================================================
@@ -16,7 +16,7 @@ REM ============================================================================
 set "SCRIPT_DIR=%~dp0"
 set "PROJECT_DIR=%SCRIPT_DIR%..\.."
 
-REM Blender-Pfad bestimmen
+REM Resolve Blender path
 if not "%~1"=="" (
     set "BLENDER=%~1"
 ) else if defined BLENDER_EXE (
@@ -29,48 +29,48 @@ echo ============================================
 echo  CityGML Importer/Exporter - Blender Tests
 echo ============================================
 echo Blender: %BLENDER%
-echo Projekt: %PROJECT_DIR%
+echo Project: %PROJECT_DIR%
 echo.
 
 set PASS=0
 set FAIL=0
 
-REM --- Test 1: Plugin-Aktivierung ---
-echo [1/3] Test: Plugin aktivieren...
+REM --- Test 1: Add-on activation ---
+echo [1/3] Test: Enable add-on...
 "%BLENDER%" --background --python "%SCRIPT_DIR%test_activate.py" 2>&1 | findstr /C:"[TEST]"
 if !ERRORLEVEL! equ 0 (
     set /a PASS+=1
 ) else (
     set /a FAIL+=1
-    echo        FEHLGESCHLAGEN
+    echo        FAILED
 )
 echo.
 
-REM --- Test 2: Import alle Feature-Typen ---
-echo [2/3] Test: Import alle Feature-Typen...
+REM --- Test 2: Import all feature types ---
+echo [2/3] Test: Import all feature types...
 "%BLENDER%" --background --addons citygml_importer_exporter --python "%SCRIPT_DIR%test_import.py" -- --dir "%PROJECT_DIR%\test_files" 2>&1 | findstr /C:"[TEST]" /C:"PASS" /C:"FAIL"
 if !ERRORLEVEL! equ 0 (
     set /a PASS+=1
 ) else (
     set /a FAIL+=1
-    echo        FEHLGESCHLAGEN
+    echo        FAILED
 )
 echo.
 
-REM --- Test 3: Export alle Feature-Typen ---
-echo [3/3] Test: Export alle Feature-Typen...
+REM --- Test 3: Export all feature types ---
+echo [3/3] Test: Export all feature types...
 "%BLENDER%" --background --addons citygml_importer_exporter --python "%SCRIPT_DIR%test_export.py" -- --dir "%PROJECT_DIR%\test_files" 2>&1 | findstr /C:"[TEST]" /C:"PASS" /C:"FAIL"
 if !ERRORLEVEL! equ 0 (
     set /a PASS+=1
 ) else (
     set /a FAIL+=1
-    echo        FEHLGESCHLAGEN
+    echo        FAILED
 )
 echo.
 
-REM --- Zusammenfassung ---
+REM --- Summary ---
 echo ============================================
-echo  Ergebnis: %PASS% bestanden, %FAIL% fehlgeschlagen
+echo  Result: %PASS% passed, %FAIL% failed
 echo ============================================
 
 if !FAIL! gtr 0 (

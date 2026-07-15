@@ -16,7 +16,8 @@ import xml.etree.ElementTree as ET
 
 import bpy
 
-ADDON_MODULE = "citygml_importer_exporter"
+sys.path.insert(0, os.path.dirname(__file__))
+from addon_test_utils import ensure_addon_enabled
 XSI_SCHEMA_LOCATION = "{http://www.w3.org/2001/XMLSchema-instance}schemaLocation"
 CITYGML_VERSION_MARKERS = {
     "2.0": (
@@ -232,11 +233,9 @@ def _export_single_file(filepath: str, version: str) -> tuple[bool, str]:
     """Import one GML file, export it as version, and return (success, message)."""
     _reset_scene()
 
-    if ADDON_MODULE not in bpy.context.preferences.addons:
-        try:
-            bpy.ops.preferences.addon_enable(module=ADDON_MODULE)
-        except Exception as e:
-            return False, f"addon_enable failed: {e}"
+    ok, msg = ensure_addon_enabled()
+    if not ok:
+        return False, msg
 
     bpy.context.scene.cgml3.xsd_validate = False
 

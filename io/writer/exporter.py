@@ -1646,7 +1646,7 @@ def export_blender_to_citygml3(
         # Bridge (brid:) - nur für Bridge-Features
         if ns_key == "brid" and local_name in ("Bridge", "BridgePart"):
             from ...shared.attribute_utils import write_feature_type_attributes_bridge
-            write_feature_type_attributes_bridge(feature_el, obj_, "brid")
+            write_feature_type_attributes_bridge(feature_el, obj_, "brid", version="3.0")
         
         # BridgeRoom (brid:) - nur für BridgeRoom-Features
         if ns_key == "brid" and local_name == "BridgeRoom":
@@ -1661,7 +1661,7 @@ def export_blender_to_citygml3(
         # Tunnel (tun:) - nur für Tunnel-Features
         if ns_key == "tun" and local_name in ("Tunnel", "TunnelPart"):
             from ...shared.attribute_utils import write_feature_type_attributes_tunnel
-            write_feature_type_attributes_tunnel(feature_el, obj_, "tun")
+            write_feature_type_attributes_tunnel(feature_el, obj_, "tun", version="3.0")
         
         # HollowSpace (tun:) - nur für HollowSpace-Features
         if ns_key == "tun" and local_name == "HollowSpace":
@@ -1679,7 +1679,7 @@ def export_blender_to_citygml3(
         # WaterBody (wtr:) - nur für WaterBody-Features
         if ns_key == "wtr" and local_name == "WaterBody":
             from ...shared.attribute_utils import write_feature_type_attributes_waterbody
-            write_feature_type_attributes_waterbody(feature_el, obj_, "wtr")
+            write_feature_type_attributes_waterbody(feature_el, obj_, "wtr", version="3.0")
 
         # Vegetation (veg:) - nur für Vegetation-Features (SolitaryVegetationObject, PlantCover)
         if ns_key == "veg" and local_name in ("SolitaryVegetationObject", "PlantCover"):
@@ -1689,12 +1689,12 @@ def export_blender_to_citygml3(
         # CityFurniture (frn:) - nur für CityFurniture-Features
         if ns_key == "frn" and local_name == "CityFurniture":
             from ...shared.attribute_utils import write_feature_type_attributes_cityfurniture
-            write_feature_type_attributes_cityfurniture(feature_el, obj_, "frn")
+            write_feature_type_attributes_cityfurniture(feature_el, obj_, "frn", version="3.0")
 
         # LandUse (luse:) - nur für LandUse-Features
         if ns_key == "luse" and local_name == "LandUse":
             from ...shared.attribute_utils import write_feature_type_attributes_landuse
-            write_feature_type_attributes_landuse(feature_el, obj_, "luse")
+            write_feature_type_attributes_landuse(feature_el, obj_, "luse", version="3.0")
 
         # Relief (dem:) - AbstractReliefComponent attributes
         # dem:lod (required for all relief components)
@@ -6162,6 +6162,15 @@ def export_blender_to_citygml3(
                 except Exception:
                     # If anything goes wrong, fall back to the existing explicit-geometry path.
                     pass
+
+                # BUGFIX: this branch used to `continue` straight away, which skipped the
+                # epilogue below (~line 7146 in the normal flow) that writes frn:class /
+                # frn:function / frn:usage (and the veg:* equivalents). That silently dropped
+                # every CityFurniture/Vegetation attribute on CityGML 3.0 export whenever the
+                # object had real (non-implicit) geometry - i.e. on every ordinary import/export
+                # roundtrip. Write them here before skipping the (redundant) explicit-geometry
+                # writer further down.
+                _write_specific_attributes(feature, _hier_parent or obj)
 
                 # Skip the explicit geometry writer below for these feature types.
                 if obj_eval:

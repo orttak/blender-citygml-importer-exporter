@@ -11,7 +11,8 @@ import xml.etree.ElementTree as ET
 
 import bpy
 
-ADDON_MODULE = "citygml_importer_exporter"
+sys.path.insert(0, os.path.dirname(__file__))
+from addon_test_utils import ensure_addon_enabled
 BUILDING_FIXTURE = "Building/Railway_Scene_LoD3_CityGML3_Building_only.gml"
 GML_NAMESPACES = (
     "http://www.opengis.net/gml/3.2",
@@ -30,13 +31,7 @@ def _reset_scene():
 
 
 def _ensure_addon_enabled() -> tuple[bool, str]:
-    if ADDON_MODULE in bpy.context.preferences.addons:
-        return True, "enabled"
-    try:
-        bpy.ops.preferences.addon_enable(module=ADDON_MODULE)
-    except Exception as e:
-        return False, f"addon_enable failed: {e}"
-    return True, "enabled"
+    return ensure_addon_enabled()
 
 
 def _gml_id(elem) -> str:
