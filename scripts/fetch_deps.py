@@ -380,8 +380,18 @@ def fetch_tools(manifest, output_dir):
 # Python module fetching
 # ---------------------------------------------------------------------------
 
+class WheelFetchError(RuntimeError):
+    """Raised when a declared (module, python version, platform) wheel can't be fetched intact."""
+
+
 def fetch_python_modules(manifest, output_dir):
-    """Download Python wheels for all configured versions and platforms."""
+    """Download one intact .whl per (module, python version, platform) into wheels/.
+
+    Each declared combination is downloaded with its own platform-constrained
+    `pip download` call. A failure for any single combination fails the whole
+    build loudly (raises WheelFetchError) rather than silently falling back to
+    an unconstrained download that would resolve to the CI runner's platform.
+    """
     modules = manifest.get('python_modules', [])
     py_config = manifest.get('python', {})
     py_versions = py_config.get('versions', ['3.11'])
@@ -391,86 +401,51 @@ def fetch_python_modules(manifest, output_dir):
         print("\n[PYTHON] No modules defined.")
         return
 
-    deps_base = Path(output_dir) / 'python_deps'
+    wheels_dir = Path(output_dir) / 'wheels'
+    wheels_dir.mkdir(parents=True, exist_ok=True)
 
     for py_ver in py_versions:
-        py_tag = f"py{py_ver.replace('.', '')}"
-        dest = deps_base / py_tag / 'site-packages'
-
-        # Build version key from modules
-        version_key = "|".join(f"{m['name']}=={m['version']}" for m in modules)
-        version_key += f"|platforms={'|'.join(py_platforms)}"
-
-        if _is_current(dest, version_key):
-            print(f"\n[PYTHON] {py_tag}: Already up-to-date.")
-            continue
-
-        print(f"\n[PYTHON] Downloading wheels for {py_tag}...")
-
-        # Clean
-        if dest.exists():
-            shutil.rmtree(dest)
-        dest.mkdir(parents=True, exist_ok=True)
-
-        # Use pip download to get wheels
-        for mod in modules:
-            pkg_spec = f"{mod['name']}=={mod['version']}"
-            print(f"  {pkg_spec}")
-
-            # Build platform args
-            platform_args = []
-            for plat in py_platforms:
-                platform_args.extend(['--platform', plat])
-
-            cmd = [
-                sys.executable, '-m', 'pip', 'download',
-                '--no-deps',
-                '--only-binary=:all:',
-                '--python-version', py_ver,
-                *platform_args,
-                '--dest', str(dest),
-                pkg_spec,
-            ]
-
-            try:
-                result = subprocess.run(
-                    cmd, capture_output=True, text=True, check=True
-                )
-                if result.stdout:
-                    for line in result.stdout.strip().splitlines():
-                        print(f"    {line}")
-            except subprocess.CalledProcessError as e:
-                print(f"    WARNING: pip download failed for {pkg_spec} ({py_tag})")
-                print(f"    {e.stderr.strip()}")
-                # Try without platform constraint as fallback (pure Python wheel)
-                cmd_fallback = [
-                    sys.executable, '-m', 'pip', 'download',
-                    '--no-deps',
-                    '--only-binary=:all:',
-                    '--python-version', py_ver,
-                    '--dest', str(dest),
-                    pkg_spec,
-                ]
-                try:
-                    subprocess.run(cmd_fallback, capture_output=True, text=True, check=True)
-                    print(f"    Fallback (no platform constraint) succeeded.")
-                except subprocess.CalledProcessError:
-                    print(f"    ERROR: Could not download {pkg_spec} for {py_tag}")
-
-        # Unpack wheels into site-packages layout
-        _unpack_wheels(dest)
-        _mark_version(dest, version_key)
+        for plat in py_platforms:
+            for mod in modules:
+                _fetch_one_wheel(mod['name'], str(mod['version']), py_ver, plat, wheels_dir)
 
 
-def _unpack_wheels(dest):
-    """Unpack .whl files in dest directory into flat site-packages layout."""
-    dest = Path(dest)
-    wheels = list(dest.glob('*.whl'))
-    for whl in wheels:
-        print(f"    Unpacking {whl.name}")
-        with zipfile.ZipFile(whl) as zf:
-            zf.extractall(dest)
-        whl.unlink()
+def _fetch_one_wheel(mod_name, mod_version, py_ver, plat, wheels_dir):
+    """Download exactly one intact wheel for (mod_name, mod_version, py_ver, plat) into wheels_dir."""
+    pkg_spec = f"{mod_name}=={mod_version}"
+    print(f"\n[PYTHON] {pkg_spec} (python {py_ver}, {plat})")
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cmd = [
+            sys.executable, '-m', 'pip', 'download',
+            '--no-deps',
+            '--only-binary=:all:',
+            '--python-version', py_ver,
+            '--platform', plat,
+            '--dest', tmp_dir,
+            pkg_spec,
+        ]
+
+        result = subprocess.run(cmd, capture_output=True, text=True)
+
+        if result.returncode != 0:
+            raise WheelFetchError(
+                f"pip download failed for {mod_name}=={mod_version} "
+                f"(python {py_ver}, platform {plat}):\n{result.stderr.strip()}"
+            )
+
+        downloaded = sorted(Path(tmp_dir).glob('*.whl'))
+        if len(downloaded) != 1:
+            raise WheelFetchError(
+                f"pip download for {mod_name}=={mod_version} "
+                f"(python {py_ver}, platform {plat}) produced {len(downloaded)} wheel file(s), "
+                f"expected exactly 1: {[p.name for p in downloaded]}"
+            )
+
+        whl = downloaded[0]
+        dest_path = wheels_dir / whl.name
+        shutil.move(str(whl), str(dest_path))
+        print(f"    -> wheels/{whl.name}")
 
 
 # ---------------------------------------------------------------------------
@@ -500,11 +475,15 @@ def main():
     manifest = load_manifest(manifest_path)
     output_dir = args.output_dir
 
-    if not args.python_only:
-        fetch_tools(manifest, output_dir)
+    try:
+        if not args.python_only:
+            fetch_tools(manifest, output_dir)
 
-    if not args.tools_only:
-        fetch_python_modules(manifest, output_dir)
+        if not args.tools_only:
+            fetch_python_modules(manifest, output_dir)
+    except WheelFetchError as e:
+        print(f"\nERROR: {e}")
+        sys.exit(1)
 
     print("\n✓ All dependencies fetched successfully.")
 
