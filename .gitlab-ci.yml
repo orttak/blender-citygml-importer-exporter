@@ -174,27 +174,20 @@ test:blender:
     - tar -xf /tmp/blender.tar.xz -C /opt/
     - ln -s /opt/blender-${BLENDER_VERSION}-linux-x64/blender /usr/local/bin/blender
     - rm /tmp/blender.tar.xz
-    # Install lxml + pyproj into Blender's bundled Python
-    - BLENDER_PYTHON=/opt/blender-${BLENDER_VERSION}-linux-x64/${BLENDER_VERSION%.*}/python/bin/python3*
-    - ${BLENDER_PYTHON} -m ensurepip --upgrade 2>/dev/null || true
-    - ${BLENDER_PYTHON} -m pip install --quiet --no-warn-script-location lxml pyproj
-    # Install add-on into Blender's user scripts path
-    - mkdir -p /root/.config/blender/${BLENDER_VERSION%.*}/scripts/addons/${ADDON_NAME}
-    - cp -r . /root/.config/blender/${BLENDER_VERSION%.*}/scripts/addons/${ADDON_NAME}/
-    # Remove bundled modules (lxml/pyproj are installed via pip above for CI)
-    - rm -rf /root/.config/blender/${BLENDER_VERSION%.*}/scripts/addons/${ADDON_NAME}/Python_Module
-    - rm -rf /root/.config/blender/${BLENDER_VERSION%.*}/scripts/addons/${ADDON_NAME}/python_deps
+    # Build and install the extension ZIP so Blender exercises the manifest-declared wheels.
+    - blender --command extension build --source-dir . --output-filepath /tmp/${ADDON_NAME}.zip
+    - blender --command extension install-file --repo user_default --enable /tmp/${ADDON_NAME}.zip
   script:
     - echo "=== Test 1/5 - Plugin aktivieren ==="
     - blender --background --python scripts/tests/test_activate.py
     - echo "=== Test 2/5 - Import alle Feature-Typen ==="
-    - blender --background --addons ${ADDON_NAME} --python scripts/tests/test_import.py -- --dir test_files
+    - blender --background --python scripts/tests/test_import.py -- --dir test_files
     - echo "=== Test 3/5 - Import Contracts ==="
-    - blender --background --addons ${ADDON_NAME} --python scripts/tests/test_import_contract.py -- --dir test_files
+    - blender --background --python scripts/tests/test_import_contract.py -- --dir test_files
     - echo "=== Test 4/5 - Import Filter ==="
-    - blender --background --addons ${ADDON_NAME} --python scripts/tests/test_import_filters.py -- --dir test_files
+    - blender --background --python scripts/tests/test_import_filters.py -- --dir test_files
     - echo "=== Test 5/5 - Export alle Feature-Typen ==="
-    - blender --background --addons ${ADDON_NAME} --python scripts/tests/test_export.py -- --dir test_files
+    - blender --background --python scripts/tests/test_export.py -- --dir test_files
   rules:
     - if: $CI_COMMIT_TAG
       when: never
@@ -353,4 +346,3 @@ deploy:registry:
       done
 
       echo "Published to Generic Package Registry."
-
