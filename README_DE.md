@@ -64,7 +64,7 @@ Entwickelt von [Virtual City Systems](https://vc.systems).
 
 | Anforderung | Minimum |
 |---|---|
-| Blender | 4.0+ | 5.0+ | 5.1+ |
+| Blender | 5.0+ |
 | Betriebssystem | Windows 10/11, Linux (x86_64), macOS |
 | Python | wird von Blender mitgeliefert (3.11+) |
 | Java (optional) | JRE 17+ (nur für 3DCityDB v4 Backend) |
@@ -79,10 +79,10 @@ Entwickelt von [Virtual City Systems](https://vc.systems).
 
 Das Add-on wird als ZIP-Archiv bereitgestellt.
 
-Für Blender 4.2 und neuer bitte ein Release-ZIP verwenden, das
-`blender_manifest.toml` enthält (zum Beispiel das generierte `*_INTERN.zip`
-oder `*_EXTERN.zip`). Kein beliebiges Source-Code-ZIP installieren, dessen
-entpackter Ordnername eine Versionsnummer enthält.
+Bitte ein Release-ZIP verwenden, das `blender_manifest.toml` und das
+mitgelieferte Verzeichnis `wheels/` enthält (zum Beispiel das generierte
+`*_INTERN.zip` oder `*_EXTERN.zip`). Kein beliebiges Source-Code-ZIP
+installieren, dessen entpackter Ordnername eine Versionsnummer enthält.
 
 <a id="de-in-blender-installieren"></a>
 
@@ -93,11 +93,12 @@ entpackter Ordnername eine Versionsnummer enthält.
 3. Die heruntergeladene `.zip`-Datei auswählen
 4. Das Add-on **„VCS 3DCityDB Importer/Exporter"** in der Liste aktivieren (Häkchen setzen)
 
-Blender 4.2+ / 5 liest die stabile Extension-ID `citygml_importer_exporter`
-aus `blender_manifest.toml`. Bei Legacy-Installationen ohne dieses Manifest
-muss der entpackte Add-on-Ordner exakt `citygml_importer_exporter` heißen.
+Blender liest die stabile Extension-ID `citygml_importer_exporter` aus
+`blender_manifest.toml` und installiert das Add-on über sein Extension-System.
 
-> **Hinweis:** Das Add-on wird nach `%APPDATA%\Blender Foundation\Blender\<version>\scripts\addons\` (Windows) bzw. `~/.config/blender/<version>/scripts/addons/` (Linux) entpackt.
+> **Hinweis:** Blender verwaltet die installierte Extension in seinem
+> konfigurierten Extension-Repository. Dateien nicht manuell in Legacy-Add-on-
+> Ordner verschieben.
 
 <a id="de-addon-einstellungen"></a>
 
@@ -414,7 +415,8 @@ Die Reihenfolge ist frei wählbar – man kann entweder zuerst das Orthophoto od
 ```
 citygml_importer_exporter/
 ├── __init__.py              # Add-on Registrierung, Operatoren, UI
-├── bundled_deps.py          # Python-Abhängigkeiten (lxml, pyproj)
+├── blender_manifest.toml    # Extension-Metadaten und Wheel-Deklarationen
+├── wheels/                  # Mitgelieferte Wheel-Dateien für lxml/pyproj
 ├── io/                      # CityGML 3.0 Reader/Writer
 ├── io_v2/                   # CityGML 2.0 Reader/Writer
 ├── common/                  # Gemeinsame Utilities (CRS, Filter, Version)
@@ -426,7 +428,6 @@ citygml_importer_exporter/
 ├── scripts/headless/        # CLI-Skripte für Headless-Betrieb
 ├── presets/                 # Gespeicherte Konfigurationen
 ├── Schema/                  # XSD-Schemas für Validierung
-├── Python_Module/           # Mitgelieferte Python-Pakete (lxml, pyproj)
 ├── citydb-tool-1.3.0/      # Mitgeliefertes citydb-tool (EXTERN)
 └── 3dcitydb-tool-v4/       # Java impexp für 3DCityDB v4
 ```
@@ -440,7 +441,12 @@ Das Add-on liefert alle benötigten Python-Abhängigkeiten mit:
 - **lxml** – XML-Parsing mit XPath und Namespace-Unterstützung
 - **pyproj** – CRS-Transformationen (EPSG-Codes)
 
-Diese werden automatisch aus `Python_Module/` bzw. `python_deps/` geladen. Eine manuelle Installation ist nicht erforderlich.
+`lxml` und `pyproj` werden als Wheel-Dateien mitgeliefert und in
+`blender_manifest.toml` deklariert. Blender wählt über seinen nativen
+Extension-Mechanismus automatisch das passende Wheel für das laufende
+Betriebssystem und die mitgelieferte Python-Version aus. Normale Nutzer sollten
+keine Abhängigkeitsordner manuell befüllen und `lxml` oder `pyproj` nicht manuell
+installieren.
 
 <a id="de-lizenz"></a>
 
