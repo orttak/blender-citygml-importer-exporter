@@ -54,7 +54,7 @@ variables:
       - 3dcitydb-tool-v4/
       - citydb-tool-*/
       - vcdb-tool-*/
-      - python_deps/
+      - wheels/
       - .cache/pip
     policy: pull-push
 
@@ -75,7 +75,11 @@ build:
       - 3dcitydb-tool-v4/
       - citydb-tool-*/
       - vcdb-tool-*/
-      - python_deps/
+      # The wheels themselves plus the manifest listing them, which fetch_deps.py
+      # regenerates from the resolved filenames. Without both, the bundled zip
+      # declares wheels it doesn't ship.
+      - wheels/
+      - blender_manifest.toml
     expire_in: 1 week
   rules:
     - if: $CI_COMMIT_TAG

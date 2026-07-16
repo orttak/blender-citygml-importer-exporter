@@ -5,6 +5,9 @@ import bpy
 
 
 DEFAULT_ADDON_MODULES = (
+    # How Blender names the add-on when installed as an extension, which is how it is
+    # shipped and how its lxml/pyproj wheels get loaded.
+    "bl_ext.user_default.citygml_importer_exporter",
     "citygml_importer_exporter",
     "blender_citygml_importer_exporter",
 )

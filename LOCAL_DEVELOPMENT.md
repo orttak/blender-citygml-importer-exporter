@@ -2,52 +2,53 @@
 
 This file keeps local development setup notes and step-by-step project notes for this repository.
 
-## macOS Blender Path
+## The `blender` command
 
-On this machine, Blender can be started directly from this executable:
-
-```bash
-/Applications/Blender.app/Contents/MacOS/Blender
-```
-
-For headless or test commands, use this full path instead of `blender`:
+The commands below assume `blender` is on your `PATH`. On macOS it usually isn't, so either
+use the full path in its place:
 
 ```bash
 /Applications/Blender.app/Contents/MacOS/Blender --background --python scripts/tests/test_activate.py
 ```
 
-Example with the add-on enabled.
-
-For this local machine, Blender currently has the add-on installed as:
-
-```text
-blender_citygml_importer_exporter
-```
-
-So local test commands should use that module name:
+or put it on your `PATH` once:
 
 ```bash
-/Applications/Blender.app/Contents/MacOS/Blender --background --addons blender_citygml_importer_exporter --python scripts/tests/test_import.py -- --dir test_files
+export PATH="/Applications/Blender.app/Contents/MacOS:$PATH"
 ```
 
-## Local Add-on Mapping
+## Installing locally as an extension
 
-Blender currently sees this repository as an add-on module named:
+The add-on is a Blender extension: `blender_manifest.toml` declares its identity and its
+`lxml`/`pyproj` wheels, and there is no `bl_info`. It therefore cannot be enabled from the
+legacy `scripts/addons/` folder any more — Blender only reads the manifest, and only picks
+the right wheel for your OS and Python version, on the extension install path.
+
+Fetch the wheels once (they are gitignored and referenced by the manifest), then build and
+install:
+
+```bash
+python scripts/fetch_deps.py --python-only
+blender --command extension build --source-dir . --output-filepath /tmp/citygml.zip
+blender --command extension install-file --repo user_default --enable /tmp/citygml.zip
+```
+
+Installed this way, Blender names the module:
 
 ```text
-blender_citygml_importer_exporter
+bl_ext.user_default.citygml_importer_exporter
 ```
 
-The actual repository folder is named:
+## Running tests locally
 
-```text
-blender-citygml-importer-exporter
+The test helpers try that module name first, so no extra flags are normally needed:
+
+```bash
+blender --background --python scripts/tests/test_import.py -- --dir test_files
 ```
 
-That name difference is expected. The important part is the module name Blender uses in its add-ons folder. On this machine, the installed add-on path is:
+To point the tests at a differently-named install, set `ADDON_MODULE`:
 
-```text
-/Users/hsadmin/Library/Application Support/Blender/5.0/scripts/addons/blender_citygml_importer_exporter/__init__.py
+```bash
+ADDON_MODULE=my_local_module blender --background --python scripts/tests/test_activate.py
 ```
-
-Do not create a second mapping just for testing unless a test explicitly requires the release module name `citygml_importer_exporter`. Prefer running local tests with the module name that is already installed in Blender.

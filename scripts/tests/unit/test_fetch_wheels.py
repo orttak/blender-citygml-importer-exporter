@@ -1,4 +1,5 @@
 import importlib.util
+import re
 import subprocess
 from pathlib import Path
 
@@ -142,6 +143,141 @@ def test_fetch_python_modules_fails_loudly_instead_of_falling_back(tmp_path, mon
     assert failing_platform in message
 
 
+def test_fetch_python_modules_returns_fetched_wheel_filenames(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetch_deps.subprocess, "run", fake_successful_pip_download)
+
+    manifest = _manifest(
+        [{"name": "lxml", "version": "6.0.2"}],
+        ["3.11"],
+        ["win_amd64", "macosx_14_0_arm64"],
+    )
+
+    fetched = fetch_deps.fetch_python_modules(manifest, str(tmp_path))
+
+    assert sorted(fetched) == [
+        _wheel_filename("lxml", "6.0.2", "3.11", "macosx_14_0_arm64"),
+        _wheel_filename("lxml", "6.0.2", "3.11", "win_amd64"),
+    ]
+
+
+def test_fetch_python_modules_clears_stale_wheels_from_previous_versions(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetch_deps.subprocess, "run", fake_successful_pip_download)
+
+    wheels_dir = tmp_path / "wheels"
+    wheels_dir.mkdir()
+    stale = wheels_dir / _wheel_filename("lxml", "5.0.0", "3.11", "win_amd64")
+    stale.write_bytes(b"stale wheel from an older declared version")
+
+    manifest = _manifest([{"name": "lxml", "version": "6.0.2"}], ["3.11"], ["win_amd64"])
+
+    fetch_deps.fetch_python_modules(manifest, str(tmp_path))
+
+    remaining = sorted(p.name for p in wheels_dir.glob("*.whl"))
+    assert remaining == [_wheel_filename("lxml", "6.0.2", "3.11", "win_amd64")]
+    assert not stale.exists()
+
+
+MANIFEST_TEMPLATE = """\
+schema_version = "1.0.0"
+id = "citygml_importer_exporter"
+version = "0.1.1"
+blender_version_min = "5.0.0"
+
+wheels = [
+  "./wheels/lxml-1.0.0-cp311-cp311-win_amd64.whl",
+]
+
+[permissions]
+files = "Import and export CityGML files"
+"""
+
+
+def test_update_manifest_wheels_replaces_array_with_sorted_relative_paths(tmp_path):
+    manifest_path = tmp_path / "blender_manifest.toml"
+    manifest_path.write_text(MANIFEST_TEMPLATE, encoding="utf-8")
+
+    fetch_deps.update_manifest_wheels(
+        manifest_path,
+        [
+            "pyproj-3.7.2-cp313-cp313-win_amd64.whl",
+            "lxml-6.0.2-cp311-cp311-win_amd64.whl",
+        ],
+    )
+
+    text = manifest_path.read_text(encoding="utf-8")
+    assert (
+        'wheels = [\n'
+        '  "./wheels/lxml-6.0.2-cp311-cp311-win_amd64.whl",\n'
+        '  "./wheels/pyproj-3.7.2-cp313-cp313-win_amd64.whl",\n'
+        ']'
+    ) in text
+    # The stale entry from the previous build is gone, and the rest of the manifest survives.
+    assert "lxml-1.0.0" not in text
+    assert 'id = "citygml_importer_exporter"' in text
+    assert '[permissions]' in text
+
+
+def test_update_manifest_wheels_fails_loudly_when_wheels_field_is_missing(tmp_path):
+    manifest_path = tmp_path / "blender_manifest.toml"
+    manifest_path.write_text('schema_version = "1.0.0"\nid = "x"\n', encoding="utf-8")
+
+    with pytest.raises(fetch_deps.WheelFetchError) as exc_info:
+        fetch_deps.update_manifest_wheels(manifest_path, ["lxml-6.0.2-cp311-cp311-win_amd64.whl"])
+
+    assert "wheels" in str(exc_info.value)
+
+
+def test_update_manifest_wheels_keeps_entries_blender_can_parse(tmp_path):
+    """Blender requires forward slashes, a .whl suffix and 5-6 dash-separated filename parts."""
+    manifest_path = tmp_path / "blender_manifest.toml"
+    manifest_path.write_text(MANIFEST_TEMPLATE, encoding="utf-8")
+
+    fetch_deps.update_manifest_wheels(
+        manifest_path,
+        ["lxml-6.0.2-cp313-cp313-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl"],
+    )
+
+    entry = re.findall(r'"(\./wheels/[^"]+)"', manifest_path.read_text(encoding="utf-8"))[0]
+    assert "\\" not in entry
+    assert entry.endswith(".whl")
+    assert 5 <= len(Path(entry).name.split("-")) <= 6
+
+
+def test_main_python_only_regenerates_manifest_wheels(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetch_deps.subprocess, "run", fake_successful_pip_download)
+
+    (tmp_path / "dependencies.yaml").write_text(
+        "\n".join(
+            [
+                "tools: {}",
+                "python_modules:",
+                "  - name: lxml",
+                '    version: "6.0.2"',
+                "python:",
+                "  versions:",
+                '    - "3.11"',
+                "  platforms:",
+                "    - win_amd64",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    manifest_path = tmp_path / "blender_manifest.toml"
+    manifest_path.write_text(MANIFEST_TEMPLATE, encoding="utf-8")
+
+    monkeypatch.setattr(
+        fetch_deps.sys,
+        "argv",
+        ["fetch_deps.py", "--output-dir", str(tmp_path), "--python-only"],
+    )
+
+    fetch_deps.main()
+
+    text = manifest_path.read_text(encoding="utf-8")
+    assert '"./wheels/lxml-6.0.2-cp311-cp311-win_amd64.whl",' in text
+    assert "lxml-1.0.0" not in text
+
+
 def test_main_python_only_produces_expected_wheel_layout(tmp_path, monkeypatch):
     monkeypatch.setattr(fetch_deps.subprocess, "run", fake_successful_pip_download)
 
@@ -163,6 +299,7 @@ def test_main_python_only_produces_expected_wheel_layout(tmp_path, monkeypatch):
         ),
         encoding="utf-8",
     )
+    (tmp_path / "blender_manifest.toml").write_text(MANIFEST_TEMPLATE, encoding="utf-8")
 
     monkeypatch.setattr(
         fetch_deps.sys,

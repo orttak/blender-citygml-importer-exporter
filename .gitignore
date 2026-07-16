@@ -17,8 +17,8 @@ docs/development/
 # --- Local workspace symlink ---
 blender-citygml-importer-exporter
 
-# --- Downloaded Python dependencies (fetched by CI) ---
-python_deps/
+# --- Downloaded Python wheels (fetched by CI via scripts/fetch_deps.py) ---
+wheels/
 
 # --- Python bytecode ---
 __pycache__/

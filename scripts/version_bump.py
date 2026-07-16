@@ -1,7 +1,7 @@
 """
 Version bump utility for the Blender add-on.
 
-Reads the current version from __init__.py bl_info and increments it
+Reads the current version from version.json and increments it
 based on the branch context:
   - release-v* branches: bump PATCH
   - master branch: bump rc suffix (e.g. 0.9.0-rc.1 -> 0.9.0-rc.2)
@@ -17,62 +17,48 @@ import re
 import sys
 from pathlib import Path
 
-INIT_FILE = Path(__file__).parent.parent / '__init__.py'
 VERSION_JSON = Path(__file__).parent.parent / 'version.json'
 MANIFEST_FILE = Path(__file__).parent.parent / 'blender_manifest.toml'
-VERSION_PATTERN = re.compile(
-    r'("version"\s*:\s*\()(\d+),\s*(\d+),\s*(\d+)(\))'
-)
 MANIFEST_VERSION_PATTERN = re.compile(
     r'(^version\s*=\s*")([^"]+)(")',
     re.MULTILINE,
 )
 
 
+def _manifest_version():
+    """Read the version declared in blender_manifest.toml."""
+    match = MANIFEST_VERSION_PATTERN.search(MANIFEST_FILE.read_text(encoding='utf-8'))
+    if not match:
+        print("ERROR: Could not find version field in blender_manifest.toml")
+        sys.exit(1)
+    return match.group(2)
+
+
 def get_current_version():
-    """Read current version from version.json (primary) or __init__.py (fallback)."""
+    """Read current version from version.json (primary) or blender_manifest.toml (fallback)."""
     if VERSION_JSON.exists():
         data = json.loads(VERSION_JSON.read_text(encoding='utf-8'))
         return f"{data['major']}.{data['minor']}.{data['patch']}"
-    text = INIT_FILE.read_text(encoding='utf-8')
-    m = VERSION_PATTERN.search(text)
-    if not m:
-        print("ERROR: Could not find version tuple in __init__.py")
-        sys.exit(1)
-    return f"{m.group(2)}.{m.group(3)}.{m.group(4)}"
+    return _manifest_version()
 
 
 def set_version(major, minor, patch):
-    """Write new version to version.json, __init__.py, and Blender manifest."""
+    """Write new version to version.json and the Blender manifest."""
     version = f"{major}.{minor}.{patch}"
-    text = INIT_FILE.read_text(encoding='utf-8')
-    new_text, init_replacements = VERSION_PATTERN.subn(
-        f'\\g<1>{major}, {minor}, {patch})',
-        text,
-        count=1
+    manifest_text, manifest_replacements = MANIFEST_VERSION_PATTERN.subn(
+        f'\\g<1>{version}\\g<3>',
+        MANIFEST_FILE.read_text(encoding='utf-8'),
+        count=1,
     )
-    if init_replacements != 1:
-        print("ERROR: Could not find version tuple in __init__.py")
+    if manifest_replacements != 1:
+        print("ERROR: Could not find version field in blender_manifest.toml")
         sys.exit(1)
-
-    manifest_text = None
-    if MANIFEST_FILE.exists():
-        manifest_text, manifest_replacements = MANIFEST_VERSION_PATTERN.subn(
-            f'\\g<1>{version}\\g<3>',
-            MANIFEST_FILE.read_text(encoding='utf-8'),
-            count=1,
-        )
-        if manifest_replacements != 1:
-            print("ERROR: Could not find version field in blender_manifest.toml")
-            sys.exit(1)
 
     VERSION_JSON.write_text(
         json.dumps({"major": major, "minor": minor, "patch": patch}, indent=2) + '\n',
         encoding='utf-8'
     )
-    INIT_FILE.write_text(new_text, encoding='utf-8')
-    if manifest_text is not None:
-        MANIFEST_FILE.write_text(manifest_text, encoding='utf-8')
+    MANIFEST_FILE.write_text(manifest_text, encoding='utf-8')
     print(f"Version set to {version}")
 
 

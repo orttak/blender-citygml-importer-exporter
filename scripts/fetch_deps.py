@@ -15,6 +15,7 @@ import hashlib
 import io
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -380,6 +381,11 @@ def fetch_tools(manifest, output_dir):
 # Python module fetching
 # ---------------------------------------------------------------------------
 
+WHEELS_DIR_NAME = 'wheels'
+
+MANIFEST_WHEELS_PATTERN = re.compile(r'^wheels\s*=\s*\[[^\]]*\]', re.MULTILINE)
+
+
 class WheelFetchError(RuntimeError):
     """Raised when a declared (module, python version, platform) wheel can't be fetched intact."""
 
@@ -391,6 +397,8 @@ def fetch_python_modules(manifest, output_dir):
     `pip download` call. A failure for any single combination fails the whole
     build loudly (raises WheelFetchError) rather than silently falling back to
     an unconstrained download that would resolve to the CI runner's platform.
+
+    Returns the filenames of the wheels written, for `update_manifest_wheels`.
     """
     modules = manifest.get('python_modules', [])
     py_config = manifest.get('python', {})
@@ -399,19 +407,59 @@ def fetch_python_modules(manifest, output_dir):
 
     if not modules:
         print("\n[PYTHON] No modules defined.")
-        return
+        return []
 
-    wheels_dir = Path(output_dir) / 'wheels'
+    wheels_dir = Path(output_dir) / WHEELS_DIR_NAME
     wheels_dir.mkdir(parents=True, exist_ok=True)
 
+    # Wheels from a previously declared version would otherwise linger here and
+    # be picked up as if they were still declared.
+    for stale in wheels_dir.glob('*.whl'):
+        stale.unlink()
+
+    fetched = []
     for py_ver in py_versions:
         for plat in py_platforms:
             for mod in modules:
-                _fetch_one_wheel(mod['name'], str(mod['version']), py_ver, plat, wheels_dir)
+                fetched.append(
+                    _fetch_one_wheel(mod['name'], str(mod['version']), py_ver, plat, wheels_dir)
+                )
+    return fetched
+
+
+def update_manifest_wheels(manifest_path, wheel_filenames):
+    """Rewrite blender_manifest.toml's `wheels` array to list exactly wheel_filenames.
+
+    The array is generated rather than hand-maintained because a wheel's filename
+    cannot be derived from the platform requested for it: pip answers
+    `--platform macosx_14_0_arm64` with a `macosx_10_13_universal2` wheel, and
+    `--platform manylinux_2_28_x86_64` with a `manylinux_2_26_x86_64.manylinux_2_28_x86_64` one.
+    """
+    manifest_path = Path(manifest_path)
+    if not manifest_path.is_file():
+        raise WheelFetchError(f"blender_manifest.toml not found: {manifest_path}")
+
+    entries = ''.join(
+        f'  "./{WHEELS_DIR_NAME}/{name}",\n' for name in sorted(wheel_filenames)
+    )
+    replacement = f"wheels = [\n{entries}]" if entries else "wheels = []"
+
+    text = manifest_path.read_text(encoding='utf-8')
+    new_text, count = MANIFEST_WHEELS_PATTERN.subn(lambda _match: replacement, text, count=1)
+    if count != 1:
+        raise WheelFetchError(
+            f"Could not find a `wheels = [...]` array to update in {manifest_path}"
+        )
+
+    manifest_path.write_text(new_text, encoding='utf-8')
+    print(f"\n[MANIFEST] {manifest_path.name}: listed {len(wheel_filenames)} wheel(s)")
 
 
 def _fetch_one_wheel(mod_name, mod_version, py_ver, plat, wheels_dir):
-    """Download exactly one intact wheel for (mod_name, mod_version, py_ver, plat) into wheels_dir."""
+    """Download exactly one intact wheel for (mod_name, mod_version, py_ver, plat) into wheels_dir.
+
+    Returns the resolved wheel's filename, whose tags may differ from the ones requested.
+    """
     pkg_spec = f"{mod_name}=={mod_version}"
     print(f"\n[PYTHON] {pkg_spec} (python {py_ver}, {plat})")
 
@@ -445,7 +493,8 @@ def _fetch_one_wheel(mod_name, mod_version, py_ver, plat, wheels_dir):
         whl = downloaded[0]
         dest_path = wheels_dir / whl.name
         shutil.move(str(whl), str(dest_path))
-        print(f"    -> wheels/{whl.name}")
+        print(f"    -> {WHEELS_DIR_NAME}/{whl.name}")
+        return whl.name
 
 
 # ---------------------------------------------------------------------------
@@ -480,7 +529,9 @@ def main():
             fetch_tools(manifest, output_dir)
 
         if not args.tools_only:
-            fetch_python_modules(manifest, output_dir)
+            wheel_filenames = fetch_python_modules(manifest, output_dir)
+            # Beside the wheels, since the manifest references them relatively.
+            update_manifest_wheels(Path(output_dir) / 'blender_manifest.toml', wheel_filenames)
     except WheelFetchError as e:
         print(f"\nERROR: {e}")
         sys.exit(1)

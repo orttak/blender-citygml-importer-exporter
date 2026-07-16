@@ -2,21 +2,8 @@
 # Author: Virtual City Systems
 # Year: 2026
 # __init__.py
+# Identity, version and dependencies (lxml, pyproj) are declared in blender_manifest.toml.
 import os
-
-from .bundled_deps import ensure_bundled_site_packages
-
-ensure_bundled_site_packages(os.path.dirname(__file__))
-
-bl_info = {
-    "name": "VCS 3DCityDB Importer/Exporter",
-    "author": "Virtual City Systems - Oliver Förster",
-    "version": (0, 1, 1),
-    "blender": (4, 0, 0),
-    "location": "File > Import/Export; Sidebar > CityGML",
-    "description": "Import/Export CityGML 2.0/3. Files and 3DCityDB via citydb-tool",
-    "category": "Import-Export",
-}
 
 import bpy
 from bpy.types import Panel, Operator, AddonPreferences, PropertyGroup
