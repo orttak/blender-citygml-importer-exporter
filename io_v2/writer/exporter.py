@@ -4196,6 +4196,38 @@ def export_blender_to_citygml3(
 
         lod_level = _determine_lod(obj)
 
+        def _installation_lod_geometry_ms(feature_el, geom_ns, lod, ms_id, mat):
+            """Return the gml:MultiSurface inside this installation's
+            lod{N}Geometry, creating the property the first time.
+
+            CityGML 2's AbstractBuildingInstallationType (and the Bridge/Tunnel
+            installation types) permit exactly ONE lod{N}Geometry per LoD. A
+            multi-face installation therefore must group all of its faces under
+            a single lod{N}Geometry > gml:MultiSurface rather than emitting one
+            geometry property per face. Reusing the existing property (matched by
+            namespace + lod tag) is the shared seam that fixes both the legacy
+            flat-mesh path and the semantic-object path, because both reach the
+            installation geometry through _begin_bs.
+            """
+            want_tag = Q(geom_ns, f"lod{lod}Geometry")
+            for existing in feature_el.findall(want_tag):
+                existing_ms = existing.find(Q("gml", "MultiSurface"))
+                if existing_ms is not None:
+                    return existing_ms
+            lod_elem = SubElement(feature_el, want_tag)
+            ms_attrs = {
+                GML_ID: (
+                    make_gml_id(str(ms_id), used_feat_ids)
+                    if ms_id
+                    else make_gml_id(f"ID_{uuid4().hex}", used_feat_ids)
+                )
+            }
+            ms = SubElement(lod_elem, Q("gml", "MultiSurface"), ms_attrs)
+            # Material-driven generics belong on the installation feature itself
+            # and must be written only once, not per face.
+            _write_surface_generics_on_surface(feature_el, mat)
+            return ms
+
         def _begin_bs(feature_el, surface_local, surf_id, ms_id, mat, lod="2"):
             # LOD aus Material-Properties verwenden, falls vorhanden
             # (wichtig für korrekte LOD bei IntBuildingInstallation: nur lod4Geometry erlaubt!)
@@ -4217,18 +4249,11 @@ def export_blender_to_citygml3(
             }
             if surface_local in _INSTALLATION_SELF_NS and _feat_local in _INSTALLATION_FEATURES_V2:
                 # CityGML 2.0: an installation feature owns its geometry directly
-                # via lod{N}Geometry. It must not create another nested installation.
-                lod_tag = f"lod{lod}Geometry"
-                lod_elem = SubElement(feature_el, Q(_INSTALLATION_SELF_NS[surface_local], lod_tag))
-                ms_attrs = {
-                    GML_ID: (
-                        make_gml_id(str(ms_id), used_feat_ids)
-                        if ms_id
-                        else make_gml_id(f"ID_{uuid4().hex}", used_feat_ids)
-                    )
-                }
-                ms = SubElement(lod_elem, Q("gml", "MultiSurface"), ms_attrs)
-                _write_surface_generics_on_surface(feature_el, mat)
+                # via lod{N}Geometry. It must not create another nested installation,
+                # and all of its faces must share ONE lod{N}Geometry property.
+                ms = _installation_lod_geometry_ms(
+                    feature_el, _INSTALLATION_SELF_NS[surface_local], lod, ms_id, mat
+                )
                 return feature_el, ms
 
             if ns_key == "bldg" and surface_local == "BuildingPart":
@@ -4264,17 +4289,7 @@ def export_blender_to_citygml3(
                 # In diesem Fall schreiben wir die Geometrie direkt auf das Feature.
                 _feat_local = feature_el.tag.rsplit("}", 1)[-1] if "}" in feature_el.tag else feature_el.tag
                 if _feat_local in ("BuildingInstallation", "IntBuildingInstallation"):
-                    lod_tag = f"lod{lod}Geometry"
-                    lod_elem = SubElement(feature_el, Q("bldg", lod_tag))
-                    ms_attrs = {
-                        GML_ID: (
-                            make_gml_id(str(ms_id), used_feat_ids)
-                            if ms_id
-                            else make_gml_id(f"ID_{uuid4().hex}", used_feat_ids)
-                        )
-                    }
-                    ms = SubElement(lod_elem, Q("gml", "MultiSurface"), ms_attrs)
-                    _write_surface_generics_on_surface(feature_el, mat)
+                    ms = _installation_lod_geometry_ms(feature_el, "bldg", lod, ms_id, mat)
                     return feature_el, ms
 
                 prop_local = (
