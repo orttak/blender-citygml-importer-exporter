@@ -451,6 +451,7 @@ import os
 from uuid import uuid4
 from datetime import datetime, date, timezone
 import bpy
+import bmesh
 import xml.etree.ElementTree as ET
 from xml.etree.ElementTree import Element, SubElement, ElementTree
 from mathutils import Vector
@@ -741,6 +742,15 @@ def export_blender_to_citygml3(
     implicit_meta_by_mesh: Dict[object, dict] = {}
     MAX_PROBE_POINTS = 8
 
+    # Ticket 11 (docs/agent/semantic-hierarchy): temporary merged-mesh datablocks
+    # built for cgml_hierarchy_model == "semantic_objects" Buildings/BuildingParts
+    # (see _merge_semantic_hierarchy_mesh below). Freed once the whole export is
+    # done, since they are read by many code paths across the single object loop.
+    _semantic_hierarchy_temp_meshes: list = []
+    # (object, original_data) pairs whose .data was temporarily pointed at a
+    # merged mesh above - restored once the whole export is done.
+    _semantic_hierarchy_restore_data: list = []
+
     def _feature_id(obj_):
         """Stabiler Roundtrip: bevorzugt obj['gml_id'], sonst Name → make_gml_id."""
         # 1) gml_id aus Custom Property verwenden, falls vorhanden
@@ -810,6 +820,212 @@ def export_blender_to_citygml3(
         except Exception:
             pass
         return _ensure_closed2d(seq)
+
+    # ------------------------------------------------------------------
+    # Ticket 11 (docs/agent/semantic-hierarchy): CityGML 2 exporter reads
+    # the object hierarchy ticket 10's importer (or a hand-built scene)
+    # explodes a flat Building/BuildingPart mesh into.
+    #
+    # Same strategy as ticket 07's CityGML 3 exporter (decision 8 in
+    # README.md - one IR, thin renderers - argues against a second,
+    # object-driven writer path that could silently drift from this
+    # ~5900-line material-driven single-mesh writer): reconstruct the
+    # flat, material-driven mesh this file already knows how to export
+    # byte-identically, by merging the Building's own (possibly empty)
+    # leftover mesh with every descendant boundary-surface/opening
+    # object's mesh, each carrying its own materials (SurfaceTyp/
+    # con_surface_id/filling_parent_surface_id/gml_polygon_id/ring ids,
+    # ...) untouched. The single-mesh writer below then runs completely
+    # unchanged - including its existing bldg:opening/bldg:Window and
+    # bldg:outerBuildingInstallation rendering, so no new gen:* attribute
+    # ever needs to be written directly onto a bldg:*Surface element.
+    #
+    # Deliberately NOT routed through hierarchical_export.py: that module
+    # is the object-tree-driven writer for Room/Storey structures
+    # (structure_type == "hierarchical"), a different marker with a
+    # different shape (interior rooms, not boundary surfaces/openings).
+    # Reusing it here would mean teaching it a second, unrelated meaning
+    # for "object-driven" - exactly the kind of parallel-writer drift
+    # decision 8 warns about. The merge-then-reuse-the-flat-writer
+    # strategy already proven by ticket 07 keeps a single code path.
+    # ------------------------------------------------------------------
+
+    def _semantic_hierarchy_marker(obj_) -> str:
+        try:
+            return str(obj_.get("cgml_hierarchy_model") or "").strip()
+        except Exception:
+            return ""
+
+    def _collect_semantic_hierarchy_children(building_obj):
+        """Every descendant boundary-surface/opening MESH object of
+        ``building_obj``, not descending into nested Building/BuildingPart
+        parts (those export themselves independently)."""
+        from ...shared.semantic_tree import _is_boundary_surface as _sem_is_surface
+        from ...shared.semantic_tree import _is_opening as _sem_is_opening
+
+        collected = []
+        stack = list(getattr(building_obj, "children", []) or [])
+        while stack:
+            child = stack.pop(0)
+            try:
+                feat = str(child.get("cgml3_feature") or "").strip()
+            except Exception:
+                feat = ""
+            if feat in ("Building", "BuildingPart"):
+                continue
+            is_mesh = getattr(child, "type", None) == "MESH"
+            if is_mesh and (_sem_is_surface(child) or _sem_is_opening(child)):
+                collected.append(child)
+            try:
+                stack.extend(list(getattr(child, "children", []) or []))
+            except Exception:
+                pass
+        return collected
+
+    def _assert_no_semantic_hierarchy_mixed_state(building_obj, has_semantic_children: bool) -> None:
+        marker = _semantic_hierarchy_marker(building_obj)
+        feat_id = ""
+        try:
+            feat_id = str(building_obj.get("gml_id") or building_obj.name)
+        except Exception:
+            feat_id = getattr(building_obj, "name", "<unknown>")
+
+        if marker == "semantic_objects" and not has_semantic_children:
+            raise RuntimeError(
+                f"Building '{feat_id}' is marked cgml_hierarchy_model='semantic_objects' but has no "
+                "WallSurface/RoofSurface/GroundSurface/Window/Door child objects. Export halted to avoid "
+                "producing an empty building - fix or re-import this building before exporting."
+            )
+        if marker != "semantic_objects" and has_semantic_children:
+            raise RuntimeError(
+                f"Building '{feat_id}' has semantic surface/opening child objects (WallSurface/Window/...) "
+                "but is not marked cgml_hierarchy_model='semantic_objects' (marker is "
+                f"'{marker or '<missing>'}'). Export halted rather than guessing - this would otherwise "
+                "export the outer shell and the semantic children as duplicate geometry (see "
+                "docs/agent/semantic-hierarchy/README.md decision 9)."
+            )
+
+    def _assert_ring_opening_sync(building_obj) -> None:
+        """Ticket 09-equivalent guard, reused verbatim for CityGML 2: halt
+        export if a WallSurface's gml:interior ring no longer coincides
+        with the Window opening it fills - see shared/ring_opening_sync.py
+        for the schema-neutral pairing/tolerance rules. Doors are never
+        checked (they own no wall ring); an untouched import always
+        passes (distance 0)."""
+        from ...shared.ring_opening_sync import (
+            RING_OPENING_SYNC_TOLERANCE_M,
+            check_ring_opening_sync,
+        )
+
+        desyncs = check_ring_opening_sync(building_obj)
+        if not desyncs:
+            return
+        feat_id = ""
+        try:
+            feat_id = str(building_obj.get("gml_id") or building_obj.name)
+        except Exception:
+            feat_id = getattr(building_obj, "name", "<unknown>")
+
+        lines = []
+        for pair in desyncs:
+            wall_id = str(pair.wall.get("gml_id") or pair.wall.name)
+            opening_id = str(pair.opening.get("gml_id") or pair.opening.name)
+            lines.append(
+                f"  - Window '{opening_id}' (object '{pair.opening.name}') no longer "
+                f"lines up with its wall's opening in '{wall_id}' (object "
+                f"'{pair.wall.name}') - off by {pair.distance:.3f} m "
+                f"(tolerance {RING_OPENING_SYNC_TOLERANCE_M:.3f} m)."
+            )
+        raise RuntimeError(
+            f"Building '{feat_id}' has {len(desyncs)} Window/wall-opening mismatch(es). "
+            "Export halted - a Window no longer matches the hole cut for it in its "
+            "wall. Use 'Sync Ring -> Opening' or 'Sync Opening -> Ring' (CityGML panel) "
+            "to fix, then re-export:\n" + "\n".join(lines)
+        )
+
+    def _merge_semantic_hierarchy_mesh(building_obj, own_mesh, deps):
+        """Return a new, unlinked Mesh combining ``own_mesh`` (the Building's
+        own, possibly empty, leftover polygons) with every descendant
+        boundary-surface/opening object's polygons, transformed into
+        ``building_obj``'s own local space and carrying their original
+        materials untouched. Caller frees the returned mesh."""
+        children = _collect_semantic_hierarchy_children(building_obj)
+
+        merged = bpy.data.meshes.new(f"{building_obj.name}__semantic_merge")
+        bm = bmesh.new()
+
+        building_mw = building_obj.matrix_world
+        building_mw_inv = building_mw.inverted()
+
+        def _append(src_mesh, rel_matrix):
+            if src_mesh is None or not src_mesh.polygons:
+                return
+            mat_offset = len(merged.materials)
+            for m in src_mesh.materials:
+                merged.materials.append(m)
+            # bm.faces[offset:] is unreliable right after from_mesh() without
+            # an explicit ensure_lookup_table() (the index cache new geometry
+            # invalidates) - diff by identity instead, which needs no lookup
+            # table and is correct regardless of bmesh's internal indexing.
+            faces_before = set(bm.faces)
+            bm.from_mesh(src_mesh)
+            new_faces = [f for f in bm.faces if f not in faces_before]
+            touched_verts = set()
+            for f in new_faces:
+                f.material_index += mat_offset
+                for v in f.verts:
+                    touched_verts.add(v)
+            if rel_matrix is not None and touched_verts:
+                bmesh.ops.transform(bm, matrix=rel_matrix, verts=list(touched_verts))
+
+        # The Building's own leftover faces (already evaluated by the caller,
+        # already in building_obj's own local space - no transform needed).
+        _append(own_mesh, None)
+
+        temp_child_meshes = []
+        for child in children:
+            child_eval = child.evaluated_get(deps)
+            child_mesh = child_eval.to_mesh(preserve_all_data_layers=True, depsgraph=deps)
+            if child_mesh is not None:
+                temp_child_meshes.append((child_eval, child_mesh))
+                rel = building_mw_inv @ child.matrix_world
+                _append(child_mesh, rel)
+
+        bm.to_mesh(merged)
+        bm.free()
+        merged.update()
+
+        for child_eval, _child_mesh in temp_child_meshes:
+            try:
+                child_eval.to_mesh_clear()
+            except Exception:
+                pass
+
+        return merged
+
+    def _is_semantic_hierarchy_geometry_object(o) -> bool:
+        """True for a boundary-surface/opening object that belongs to a
+        cgml_hierarchy_model == "semantic_objects" Building/BuildingPart -
+        its geometry is exported via that Building's merged mesh (above),
+        never as its own top-level cityObjectMember. This is the explicit
+        skip README.md decision/section 3.1 requires at the unfiltered
+        mesh collection: without it, every semantic child object exports
+        as its own top-level city object in addition to the Building."""
+        from ...shared.semantic_tree import _is_boundary_surface as _sem_is_surface
+        from ...shared.semantic_tree import _is_opening as _sem_is_opening
+
+        if not (_sem_is_surface(o) or _sem_is_opening(o)):
+            return False
+        parent = getattr(o, "parent", None)
+        while parent is not None:
+            try:
+                feat = str(parent.get("cgml3_feature") or "").strip()
+            except Exception:
+                feat = ""
+            if feat in ("Building", "BuildingPart"):
+                return _semantic_hierarchy_marker(parent) == "semantic_objects"
+            parent = getattr(parent, "parent", None)
+        return False
 
     def _first_image_path_from_export_material(obj_, mat_index: int, mat_override=None):
         if mat_override is None:
@@ -1547,7 +1763,14 @@ def export_blender_to_citygml3(
     ]
 
     # Process mesh objects
-    objs = [o for o in export_scope if o.type == "MESH" and _should_export_obj(o)]
+    # Ticket 11: exclude semantic surface/opening children of a
+    # semantic-objects-model Building - their geometry is merged into that
+    # Building's own export (see _merge_semantic_hierarchy_mesh) and must
+    # not also be exported as independent top-level city objects.
+    objs = [
+        o for o in export_scope
+        if o.type == "MESH" and _should_export_obj(o) and not _is_semantic_hierarchy_geometry_object(o)
+    ]
     
     # Process Curve objects (for LineString geometry)
     curve_objs = [o for o in export_scope if o.type == "CURVE" and _should_export_obj(o)]
@@ -2283,7 +2506,37 @@ def export_blender_to_citygml3(
         deps = context.evaluated_depsgraph_get()
         obj_eval = obj.evaluated_get(deps)
         mesh = obj_eval.to_mesh(preserve_all_data_layers=True, depsgraph=deps)
-        
+
+        # Ticket 11 (docs/agent/semantic-hierarchy): a Building/BuildingPart
+        # exploded into semantic surface/opening child objects (ticket 10)
+        # exports through the same material-driven writer below by having
+        # its flat, single-object mesh reconstructed from those children -
+        # see _merge_semantic_hierarchy_mesh. Never branch on inference:
+        # a mismatch between the explicit cgml_hierarchy_model marker and
+        # what the scene actually contains halts the export instead of
+        # guessing (decision 9). Applies whether obj ends up written as its
+        # own top-level cityObjectMember or inline (BuildingPart) - only the
+        # geometry on `mesh` is affected here, not where `feature` lands.
+        if _obj_feat in ("Building", "BuildingPart"):
+            _semantic_children = _collect_semantic_hierarchy_children(obj)
+            _assert_no_semantic_hierarchy_mixed_state(obj, bool(_semantic_children))
+            if _semantic_children:
+                _assert_ring_opening_sync(obj)
+                # obj_eval itself is untouched (still cleared by this loop's
+                # existing to_mesh_clear() calls below) - mesh, the local
+                # variable, now points at the merged, unlinked datablock.
+                mesh = _merge_semantic_hierarchy_mesh(obj, mesh, deps)
+                _semantic_hierarchy_temp_meshes.append(mesh)
+                # Several writers below read materials via obj.material_slots
+                # (which mirrors obj.data.materials), not mesh.materials - so
+                # a poly.material_index into the merged mesh's material list
+                # must also resolve correctly through obj.material_slots.
+                # Point obj.data at the merged mesh for this iteration; restored
+                # once every object has been exported (see the cleanup pass
+                # after the main object loop).
+                _semantic_hierarchy_restore_data.append((obj, obj.data))
+                obj.data = mesh
+
         # Check if mesh has vertices but no polygons (MultiPoint geometry)
         if mesh and len(mesh.vertices) > 0 and not mesh.polygons:
             if _is_inline_child:
@@ -5766,6 +6019,20 @@ def export_blender_to_citygml3(
 
         obj_eval.to_mesh_clear()
         all_bbox_coords.extend(bbox_coords_abs)
+
+    # Ticket 11 (docs/agent/semantic-hierarchy): restore every Building/
+    # BuildingPart's own mesh datablock, then free the merged-mesh
+    # datablocks built for semantic-objects-model Buildings/BuildingParts.
+    for _restore_obj, _restore_data in _semantic_hierarchy_restore_data:
+        try:
+            _restore_obj.data = _restore_data
+        except Exception:
+            pass
+    for _tmp_mesh in _semantic_hierarchy_temp_meshes:
+        try:
+            bpy.data.meshes.remove(_tmp_mesh)
+        except Exception:
+            pass
 
     # Re-reorder parent features whose children were added after the parent's
     # own reorder pass (inline child objects processed later in the loop).
