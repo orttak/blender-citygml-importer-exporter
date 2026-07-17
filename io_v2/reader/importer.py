@@ -2250,7 +2250,8 @@ def import_citygml2_into_blender(
             if geom_hash and len(faces) > 5:
                 GEOMETRY_CACHE[geom_hash] = mesh
 
-        get_type_collection(feat_ln).objects.link(obj)
+        _target_coll = get_type_collection(feat_ln)
+        _target_coll.objects.link(obj)
 
         # Implizite Instanz: Affin-Transformation (inkl. individueller Skalierung) auf Objekt-Ebene setzen
         if is_implicit_instance:
@@ -2323,6 +2324,23 @@ def import_citygml2_into_blender(
 
         obj["cgml3_feature"] = feat_ln
         obj["gml_id"] = feat_id
+
+        # Ticket 10 (docs/agent/semantic-hierarchy): explode a flat Building/
+        # BuildingPart mesh into WallSurface/RoofSurface/GroundSurface objects
+        # with Window/Door openings parented under their owning surface -
+        # same canonical hierarchy ticket 06 builds for CityGML 3. Only the
+        # flat path (no bldg:Room hierarchy, no shared/cached mesh instance)
+        # is eligible here; buildings with rooms already take the
+        # `use_hierarchical` branch above and `continue` past this code.
+        # Behind use_semantic_objects, default off.
+        if feat_ln in ("Building", "BuildingPart") and not is_mesh_instance:
+            try:
+                use_semantic_objects = bool(context.scene.cgml3.use_semantic_objects)
+            except Exception:
+                use_semantic_objects = False
+            if use_semantic_objects:
+                from ...io.reader.semantic_explode import explode_building_into_semantic_objects
+                explode_building_into_semantic_objects(obj, _target_coll, schema_version="2.0")
 
         # Store name if exists
         try:
@@ -3329,6 +3347,17 @@ def _import_citygml2_streaming(
     """
     Streaming import for large CityGML 2.0 files using iterparse.
     Similar to CityGML 3.0 streaming but adapted for CityGML 2.0 structure.
+
+    Known gap (ticket 10, docs/agent/semantic-hierarchy): this streaming path
+    does not run the ticket 02/04 subtype resolver
+    (``cgml_semantic_type``/``resolve_semantic_type``) and does not call
+    ``explode_building_into_semantic_objects`` for Building/BuildingPart -
+    both are wired only into the non-streaming ``import_citygml2_into_blender``
+    above. With ``use_semantic_objects`` on, a file large enough to cross
+    ``import_streaming_threshold_mb`` silently imports flat instead of
+    exploded. This mirrors the exact gap ticket 08 found and fixed for the
+    CityGML 3 streaming path - closing it for CityGML 2 is unstarted,
+    separate follow-up work, not part of ticket 10's scope.
     """
     from pathlib import Path
     

@@ -2,10 +2,11 @@
 # Author: Virtual City Systems
 # Year: 2026
 """
-Explode a flat CityGML 3 Building/BuildingPart mesh into real
+Explode a flat CityGML Building/BuildingPart mesh into real
 WallSurface/RoofSurface/GroundSurface/... objects with Window/Door openings
 parented under their owning surface (ticket 06 of
-docs/agent/semantic-hierarchy).
+docs/agent/semantic-hierarchy for CityGML 3, ticket 10 for CityGML 2 - both
+importers call the same function here).
 
 Called only when the `use_semantic_objects` import option is on (default
 off - see ``__init__.py``'s ``CGML3_Runtime``). With the option off, nothing
@@ -46,6 +47,16 @@ import bmesh
 from ...shared.semantic_tree import _BOUNDARY_SURFACE_TYPES, _OPENING_FEATURE_TYPES
 
 _MAX_NAME_LEN = 63  # Blender object/mesh datablock name limit
+
+# Verbatim source-element templates per schema version (ticket 10), for
+# provenance/debugging only - never rendered by the exporter (README §2.1).
+# "{type}" is filled with the surface's already-normalized SurfaceTyp
+# (e.g. "WallSurface", "Window" for v2 / "WindowSurface" for v3), which
+# matches the XML local name verbatim for both schemas.
+_SOURCE_ELEMENT_TEMPLATES = {
+    "2.0": {"boundary": "bldg:boundedBy/bldg:{type}", "opening": "bldg:opening/bldg:{type}"},
+    "3.0": {"boundary": "boundary/con:{type}", "opening": "con:fillingSurface/con:{type}"},
+}
 
 
 def _object_name(surface_type: str, gml_id: str, fallback_key: str) -> str:
@@ -114,20 +125,25 @@ def _extract_face_subset(source_obj, face_indices, name):
     return new_obj
 
 
-def explode_building_into_semantic_objects(obj, collection) -> bool:
+def explode_building_into_semantic_objects(obj, collection, schema_version: str = "3.0") -> bool:
     """Split ``obj``'s flat mesh into boundary-surface/opening child objects.
 
     ``obj`` must be a flat (non-hierarchical, non-mesh-instance) Building or
     BuildingPart MESH object whose materials/UVs have already been assigned
     (i.e. called after ``apply_materials_uvs``). ``collection`` is the
     Blender collection new child objects are linked into - the same one
-    ``obj`` itself lives in.
+    ``obj`` itself lives in. ``schema_version`` ("2.0" or "3.0") is only used
+    to stamp the new objects' ``cgml_schema_version``/``cgml_source_element``
+    (ticket 10) - the grouping logic itself is schema-neutral, keyed purely
+    off material custom properties already written identically by both
+    readers' ``apply_materials_uvs``.
 
     Returns True and marks ``obj["cgml_hierarchy_model"] = "semantic_objects"``
     if anything was exploded; returns False (mesh left untouched) if there
     was nothing recognizable to split, e.g. an empty mesh or one whose
     materials carry no ``SurfaceTyp``.
     """
+    source_elements = _SOURCE_ELEMENT_TEMPLATES.get(schema_version, _SOURCE_ELEMENT_TEMPLATES["3.0"])
     mesh = obj.data
     if mesh is None or not mesh.polygons:
         return False
@@ -196,6 +212,8 @@ def explode_building_into_semantic_objects(obj, collection) -> bool:
         new_obj = _extract_face_subset(obj, grp["faces"], name)
         new_obj["cgml3_feature"] = grp["surface_type"]
         new_obj["gml_id"] = grp["gml_id"] or key
+        new_obj["cgml_schema_version"] = schema_version
+        new_obj["cgml_source_element"] = source_elements["boundary"].format(type=grp["surface_type"])
         collection.objects.link(new_obj)
         new_obj.parent = obj
         if grp["gml_id"]:
@@ -207,6 +225,8 @@ def explode_building_into_semantic_objects(obj, collection) -> bool:
         new_obj["cgml3_feature"] = grp["surface_type"]
         new_obj["gml_id"] = grp["gml_id"] or key
         new_obj["structure_part"] = "opening"
+        new_obj["cgml_schema_version"] = schema_version
+        new_obj["cgml_source_element"] = source_elements["opening"].format(type=grp["surface_type"])
         if grp["filling_parent"]:
             new_obj["filling_parent_surface_id"] = grp["filling_parent"]
             new_obj["opening_surface_id"] = grp["filling_parent"]

@@ -495,7 +495,7 @@ class CGML3_Runtime(PropertyGroup):
         name="Semantic Hierarchy (Building > WallSurface > Window/Door)",
         default=False,
         description=(
-            "CityGML 3 only, experimental: explode each Building's boundary surfaces "
+            "CityGML 2 and 3, experimental: explode each Building's boundary surfaces "
             "and openings into their own selectable objects instead of one flat mesh. "
             "Export cannot round-trip this model yet - leave off unless you are testing it."
         ),
