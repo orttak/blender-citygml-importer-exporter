@@ -1289,8 +1289,28 @@ class CGML3_OT_ExportGMLFile(Operator):
         if out_dir and not os.path.exists(out_dir):
             os.makedirs(out_dir, exist_ok=True)
 
+        # Ticket 12 (docs/agent/semantic-hierarchy): cross-version export is a
+        # deliberate, supported gesture (a v2-imported scene can target v3 on
+        # export and vice versa) - so a detected/selected mismatch here is not
+        # an error, but it must be visible in the log rather than silently
+        # resolved one way or the other.
+        _detected_version_now = _detect_citygml_version_from_scene(ctx.scene)
+        if _detected_version_now is None:
+            _version_source = "user-selected (no CityGML2/CityGML3 collection naming convention found in scene)"
+        elif _detected_version_now == self.citygml_version:
+            _version_source = "auto-detected"
+        else:
+            _version_source = f"user-selected (overrides scene, detected as CityGML {_detected_version_now})"
+
         print(f"[CityGML] Export target: {filepath}")
+        print(f"[CityGML] citygml_version={self.citygml_version} ({_version_source})")
         print(f"[CityGML] citygml_version={self.citygml_version}, use_streaming_mode={use_streaming_mode}, exporter={export_func.__module__}.{export_func.__name__}")
+        if _detected_version_now and _detected_version_now != self.citygml_version:
+            self.report(
+                {'INFO'},
+                f"Cross-version export: writing CityGML {self.citygml_version}; "
+                f"scene detected as CityGML {_detected_version_now}"
+            )
 
         if self.normalize_mixed_lods:
             normalization = normalize_scene_top_level_lods(ctx.scene)
