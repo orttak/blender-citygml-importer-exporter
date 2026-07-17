@@ -56,21 +56,31 @@ def _object_name(surface_type: str, gml_id: str, fallback_key: str) -> str:
 
 def _compact_material_slots(mesh) -> None:
     """Drop material slots unused by the (already face-filtered) mesh,
-    remapping ``polygon.material_index`` to the compacted list. Purely
-    cosmetic - export reads materials by index either way - but keeps a
-    surface object from dragging in all ~215 of the Building's original
-    slots for the one or two it actually uses.
+    remapping ``polygon.material_index`` to the compacted list.
+
+    Not purely cosmetic: ticket 07's export reads every per-polygon fact
+    (``gml_polygon_id``, ``con_surface_id``, ring ids, ...) off the
+    material a face's ``material_index`` points at, so a wrong index here
+    silently collapses every face of an exploded object onto one
+    material's identity.
+
+    ``mesh.materials.clear()`` resets every polygon's ``material_index``
+    to 0 as a side effect (an out-of-range index would otherwise dangle
+    once the list is cleared) - so the original, pre-clear indices must be
+    snapshotted into a plain list first and remapped from that snapshot,
+    not re-read from the (by-then-zeroed) polygons.
     """
-    used = sorted({p.material_index for p in mesh.polygons})
+    original_indices = [p.material_index for p in mesh.polygons]
+    used = sorted(set(original_indices))
     if not used:
         return
     remap = {old: new for new, old in enumerate(used)}
     kept = [mesh.materials[i] for i in used]
-    for p in mesh.polygons:
-        p.material_index = remap[p.material_index]
     mesh.materials.clear()
     for m in kept:
         mesh.materials.append(m)
+    for p, orig_idx in zip(mesh.polygons, original_indices):
+        p.material_index = remap[orig_idx]
 
 
 def _extract_face_subset(source_obj, face_indices, name):

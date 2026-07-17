@@ -20,6 +20,10 @@ blender-citygml-importer-exporter
 # --- Downloaded Python wheels (fetched by CI via scripts/fetch_deps.py) ---
 wheels/
 
+# --- Local cp313 pyproj/lxml shim for headless export testing (see
+# docs/agent/2026-07-16-semantic-hierarchy-investigation.md) ---
+scripts/headless/pydeps/
+
 # --- Python bytecode ---
 __pycache__/
 *.pyc
