@@ -1114,6 +1114,8 @@ class CGML3_OT_ExportGMLFile(Operator):
     )
 
     def draw(self, ctx):
+        from .shared.lod_helpers import LOD_EXPORT_POLICY_NAME
+
         layout = self.layout
 
         box = layout.box()
@@ -1130,6 +1132,8 @@ class CGML3_OT_ExportGMLFile(Operator):
         box.prop(self, "split_wall_roof_surfaces")
         box.prop(self, "write_lod_solid_refs")
         box.prop(self, "normalize_mixed_lods")
+        box.separator()
+        box.label(text=f"LoD Export Policy: {LOD_EXPORT_POLICY_NAME}", icon='INFO')
 
         box = layout.box()
         box.label(text="Feature Types")
@@ -1195,7 +1199,7 @@ class CGML3_OT_ExportGMLFile(Operator):
     def execute(self, ctx):
         import bpy
         from .shared.export_helpers import scene_has_opening_surfaces, scene_has_building_subdivision_features
-        from .shared.lod_helpers import normalize_scene_top_level_lods
+        from .shared.lod_helpers import normalize_scene_top_level_lods, LOD_EXPORT_POLICY_NAME
 
         props = ctx.scene.cgml3
 
@@ -1306,6 +1310,10 @@ class CGML3_OT_ExportGMLFile(Operator):
         print(f"[CityGML] Export target: {filepath}")
         print(f"[CityGML] citygml_version={self.citygml_version} ({_version_source})")
         print(f"[CityGML] citygml_version={self.citygml_version}, use_streaming_mode={use_streaming_mode}, exporter={export_func.__module__}.{export_func.__name__}")
+        # Ticket 14 (docs/agent/semantic-hierarchy): name the active LoD
+        # export policy in the log on every export. No filtering exists
+        # today, so this is always the same value - see shared/lod_helpers.py.
+        print(f"[CityGML] lod_export_policy={LOD_EXPORT_POLICY_NAME}")
         if _detected_version_now and _detected_version_now != self.citygml_version:
             self.report(
                 {'INFO'},
@@ -2195,6 +2203,8 @@ class CGML3_OT_ExportToDB(Operator):
         return {'RUNNING_MODAL'}
 
     def draw(self, ctx):
+        from .shared.lod_helpers import LOD_EXPORT_POLICY_NAME
+
         ui_state = ctx.scene.cgml3
         col = self.layout.column(align=True)
 
@@ -2217,6 +2227,8 @@ class CGML3_OT_ExportToDB(Operator):
             box.prop(self, "normalize_mixed_lods")
             box.prop(self, "use_streaming")
             box.prop(self, "enable_memory_tracking")
+            box.separator()
+            box.label(text=f"LoD Export Policy: {LOD_EXPORT_POLICY_NAME}", icon='INFO')
 
         box = _draw_foldout_section(col, ui_state, "db_export_ui_show_textures", "Texture Compression (Streaming)")
         if box:
@@ -2377,6 +2389,12 @@ class CGML3_OT_ExportToDB(Operator):
 
         tmp = tempfile.mkdtemp(prefix="cgml3_")
         gml = os.path.join(tmp, "upload.gml")
+
+        # Ticket 14 (docs/agent/semantic-hierarchy): name the active LoD
+        # export policy in the log on every export, same as the file exporter.
+        from .shared.lod_helpers import LOD_EXPORT_POLICY_NAME
+        print(f"[CityGML] citygml_version={self.citygml_version}")
+        print(f"[CityGML] lod_export_policy={LOD_EXPORT_POLICY_NAME}")
 
         if self.normalize_mixed_lods:
             normalization = normalize_scene_top_level_lods(ctx.scene)

@@ -9,6 +9,17 @@ from __future__ import annotations
 OPENING_SURFACE_TYPES = {"Window", "Door", "WindowSurface", "DoorSurface"}
 
 
+# Ticket 14 (docs/agent/semantic-hierarchy): the only LoD export policy that
+# actually exists today. Neither writer filters faces by LoD - every face
+# exports regardless of its LoD - so this names that existing behaviour for
+# the export UI/log rather than implying a choice that isn't there. See
+# docs/agent/semantic-hierarchy/issues/14-name-the-lod-export-policy.md.
+LOD_EXPORT_POLICY_NAME = "Preserve Available Higher-LoD Details"
+LOD_EXPORT_POLICY_DESCRIPTION = (
+    "All available LoD geometry is exported; nothing is filtered by LoD."
+)
+
+
 def read_lod_value(value):
     """Return a normalized integer LoD value, or None if it is not valid."""
     if value is None:

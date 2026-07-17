@@ -125,3 +125,11 @@ def test_citygml3_opening_lod_raises_lod1_to_lod2_only():
     assert top_mesh["lod"] == 2
     assert wall_material["lod"] == 2
     assert opening_material["lod"] == 2
+
+
+def test_lod_export_policy_name_is_the_current_unfiltered_behaviour():
+    # Ticket 14: no LoD filtering exists in either exporter today, so the
+    # named policy must describe that - not a filtering mode that doesn't exist.
+    assert lod_helpers.LOD_EXPORT_POLICY_NAME == "Preserve Available Higher-LoD Details"
+    assert isinstance(lod_helpers.LOD_EXPORT_POLICY_DESCRIPTION, str)
+    assert lod_helpers.LOD_EXPORT_POLICY_DESCRIPTION
