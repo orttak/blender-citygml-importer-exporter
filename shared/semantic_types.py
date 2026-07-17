@@ -79,6 +79,22 @@ INSTALLATION_CLASS_CODES = {
 INSTALLATION_FUNCTION_CODES = {**INSTALLATION_CLASS_CODES}
 INSTALLATION_USAGE_CODES = {**INSTALLATION_CLASS_CODES}
 
+# The one codelist code an exporter should write for a canonical type that has
+# no source provenance at all (ticket 04: an object authored fresh in
+# Blender, never imported from CityGML - cgml_subtype_origin absent). Deriving
+# this by reversing INSTALLATION_CLASS_CODES would be ambiguous (both "5010"
+# and "5020" resolve to canonical type Balcony via the Loggia synonym), so it
+# is spelled out explicitly instead. Only canonical types that this project's
+# local codelist actually covers get an entry - Window/Door/BuildingInstallation
+# (generic)/Unknown are never written this way, since writing a codelist value
+# for those would fabricate semantics CityGML itself has real vocabulary for
+# (Window/Door are dedicated feature types) or that were never resolved to a
+# specific subtype in the first place.
+CANONICAL_TYPE_INSTALLATION_CODE = {
+    "Balcony": "5010",
+    "Chimney": "5030",
+}
+
 _CODE_MATCHES = {
     code: _ATTRIBUTE_MATCHES[description.lower()]
     for code, description in INSTALLATION_CLASS_CODES.items()

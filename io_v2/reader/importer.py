@@ -46,6 +46,7 @@ from .grid_coverage import parse_rectified_grid_coverage, create_mesh_from_grid
 from ...shared.feature_parser import parse_all_feature_type_attributes
 from ...shared.attribute_utils import parse_generic_attributes_common
 from ...shared.materials_common import normalize_crs_to_epsg, extract_vertical_epsg
+from ...shared.semantic_types import resolve_semantic_type
 from ...common.filter_utils import resolve_scene_bbox_filter
 
 import re
@@ -1069,6 +1070,87 @@ def _feature_has_implicit_geometry(feat_el) -> bool:
     return False
 
 
+# Ticket 04: distinct fallback colors for the CGML_<Type> materials applied
+# only when an installation has no source appearance at all.
+_SEMANTIC_FALLBACK_MATERIAL_COLORS = {
+    "Chimney": (0.35, 0.22, 0.18, 1.0),  # brick red-brown
+    "Balcony": (0.55, 0.55, 0.6, 1.0),   # neutral grey
+}
+
+
+_DEFAULT_MATERIAL_RGB = (0.8, 0.8, 0.8)
+
+
+def _installation_has_source_appearance(obj) -> bool:
+    """True if any face material carries a real texture or explicit source
+    color, per get_or_create_material_by_name (io_v2/reader/materials.py).
+    Cannot use Material.use_nodes as the signal - Blender defaults new
+    materials to use_nodes=True regardless, so its "no appearance" fast path
+    (mat.diffuse_color = default grey, nothing else) is not distinguishable
+    that way. x3d_diffuseColor_r is set when a source color was parsed; an
+    assigned Image Texture node only exists when a texfile was. The BSDF
+    Base Color check is a second, independent signal for the same "explicit
+    color" case - defense in depth, and it is the only signal available in
+    io/reader/materials.py's version of this function (CityGML 3), which
+    never sets the x3d_diffuseColor_r marker property."""
+    try:
+        for m in obj.data.materials:
+            if not m:
+                continue
+            if "x3d_diffuseColor_r" in m.keys():
+                return True
+            if m.use_nodes and m.node_tree:
+                for node in m.node_tree.nodes:
+                    if node.type == "TEX_IMAGE" and getattr(node, "image", None) is not None:
+                        return True
+                    if node.type == "BSDF_PRINCIPLED":
+                        try:
+                            r, g, b, _a = node.inputs["Base Color"].default_value
+                        except Exception:
+                            continue
+                        if any(
+                            abs(v - default) > 1e-4
+                            for v, default in zip((r, g, b), _DEFAULT_MATERIAL_RGB)
+                        ):
+                            return True
+        return False
+    except Exception:
+        return False
+
+
+def _apply_semantic_fallback_material(obj, canonical_type: str) -> None:
+    """CGML_Chimney / CGML_Balcony fallback material - only where the source
+    gave this installation no appearance of its own (ticket 04)."""
+    color = _SEMANTIC_FALLBACK_MATERIAL_COLORS.get(canonical_type)
+    if color is None or _installation_has_source_appearance(obj):
+        return
+
+    # Preserve the surface-semantic custom properties the exporter depends on
+    # (_apply_surface_semantics, io_v2/reader/materials.py). Proven: dropping
+    # SurfaceTyp/surface_type/Typ makes the exporter fall back to a generic
+    # surface classification, turning each installation's faces into brand
+    # new WallSurface features instead of staying BuildingInstallation faces.
+    existing = next((m for m in obj.data.materials if m), None)
+    surface_props = {}
+    if existing is not None:
+        for key in ("SurfaceTyp", "surface_type", "Typ"):
+            if key in existing.keys():
+                surface_props[key] = existing[key]
+
+    mat_name = f"CGML_{canonical_type}"
+    mat = bpy.data.materials.get(mat_name)
+    if mat is None:
+        mat = bpy.data.materials.new(name=mat_name)
+        mat.diffuse_color = color
+    for key, value in surface_props.items():
+        mat[key] = value
+
+    obj.data.materials.clear()
+    obj.data.materials.append(mat)
+    for poly in obj.data.polygons:
+        poly.material_index = 0
+
+
 def import_citygml2_into_blender(
     path: str,
     context,
@@ -1508,6 +1590,7 @@ def import_citygml2_into_blender(
     id_to_obj = {}          # gml:id -> Blender object
     building_part_edges = []  # List of (parent_building_id, part_id)
     building_installation_edges = []  # List of (parent_building_id, inst_id)
+    installation_role_by_id = {}  # inst_id -> (cgml_source_role, cgml_source_element) - schema-neutral role + verbatim provenance
     building_furniture_edges = []  # List of (parent_id, furn_id)
     bridge_part_edges = []    # List of (parent_bridge_id, part_id)
     bridge_installation_edges = []  # List of (parent_bridge_id, inst_id)
@@ -1550,6 +1633,7 @@ def import_citygml2_into_blender(
                 inst_id = inst_el.get(gml_id_attr)
                 if inst_id:
                     building_installation_edges.append((parent_id, inst_id))
+                    installation_role_by_id[inst_id] = ("outer", "bldg:outerBuildingInstallation")
             for rel in b.findall("./bldg:interiorBuildingInstallation", NS):
                 inst_el = rel.find("./bldg:IntBuildingInstallation", NS)
                 if inst_el is None:
@@ -1557,6 +1641,7 @@ def import_citygml2_into_blender(
                 inst_id = inst_el.get(gml_id_attr)
                 if inst_id:
                     building_installation_edges.append((parent_id, inst_id))
+                    installation_role_by_id[inst_id] = ("interior", "bldg:interiorBuildingInstallation")
 
         for b in root.findall(".//bldg:Building", NS) + root.findall(".//bldg:BuildingPart", NS):
             parent_id = b.get(gml_id_attr)
@@ -2382,7 +2467,33 @@ def import_citygml2_into_blender(
                 obj["bldg:storeysBelowGround"] = int(storeysBelowGround.strip())
         except Exception:
             pass
-        
+
+        # Canonical semantic subtype (Window/Door/Balcony/Chimney/...) - additive,
+        # ticket 04. cgml3_feature above keeps its existing meaning (source feature
+        # type); these are new, separate facts. Scoped to BuildingInstallation /
+        # IntBuildingInstallation - Window/Door openings are a different code path.
+        if feat_ln in ("BuildingInstallation", "IntBuildingInstallation"):
+            try:
+                inst_name = feat.findtext(".//gml:name", namespaces=NS) or ""
+                verdict = resolve_semantic_type(
+                    source_feature_type=feat_ln,
+                    class_value=obj.get("bldg:class", ""),
+                    function_value=obj.get("bldg:function", ""),
+                    usage_value=obj.get("bldg:usage", ""),
+                    name=inst_name,
+                )
+                obj["cgml_semantic_type"] = verdict.canonical_type
+                obj["cgml_subtype_origin"] = verdict.origin
+                obj["cgml_schema_version"] = "2.0"
+                role, source_element = installation_role_by_id.get(
+                    feat_id, ("outer", "bldg:outerBuildingInstallation")
+                )
+                obj["cgml_source_role"] = role
+                obj["cgml_source_element"] = source_element
+                _apply_semantic_fallback_material(obj, verdict.canonical_type)
+            except Exception:
+                pass
+
         # Import Bridge-specific attributes (CityGML 2.0)
         if feat_ln in ("Bridge", "BridgePart"):
             try:

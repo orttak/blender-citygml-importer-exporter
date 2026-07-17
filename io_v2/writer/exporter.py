@@ -469,6 +469,7 @@ import numpy as np
 from .crs_transform import GeoTransformer
 from ...ops.export_face_autofill import prepare_new_face_export_overrides
 from ...shared.export_helpers import object_is_viewport_visible
+from ...shared.semantic_types import CANONICAL_TYPE_INSTALLATION_CODE
 
 SPECIFIC_ATTR_KEYS = {
     # Building
@@ -581,6 +582,18 @@ INTERNAL_ATTR_KEYS = {
     "gml_id",
     "cgml3_implicit_template_id",
     "cgml_parent_id",
+    # Ticket 04 property model (shared/semantic_types.py) - Blender-side
+    # bookkeeping, never rendered as generic attributes. cgml_source_role
+    # instead drives the outerBuildingInstallation/interiorBuildingInstallation
+    # wrapper choice (see the _CHILD_OBJ_PART_RELATIONS lookup below); the
+    # rest either round-trip via the verbatim bldg:class/function/usage block
+    # or synthesize an explicit codelist value for objects with no source
+    # provenance - both already handled in _write_specific_attributes.
+    "cgml_semantic_type",
+    "cgml_subtype_origin",
+    "cgml_source_role",
+    "cgml_source_element",
+    "cgml_schema_version",
 }
 
 MATERIAL_INTERNAL_ATTR_KEYS = {
@@ -1228,6 +1241,25 @@ def export_blender_to_citygml3(
                             el.text = text
                     elif text:
                         SubElement(feature_el, Q("bldg", el_name)).text = text
+
+        # Ticket 04: a BuildingInstallation authored fresh in Blender - never
+        # imported from CityGML, so it has no source bldg:class/function/usage
+        # and no cgml_subtype_origin (the importer sets that on every object it
+        # creates, so its absence is the reliable "no source provenance"
+        # signal) - gets an explicit codelist value written from
+        # cgml_semantic_type. An imported installation always has
+        # cgml_subtype_origin set and round-trips its source class/function/
+        # usage verbatim via the generic block above; this must never add a
+        # fabricated value on top of that.
+        if (
+            obj_.get("cgml3_feature") in ("BuildingInstallation", "IntBuildingInstallation")
+            and "cgml_subtype_origin" not in obj_.keys()
+            and obj_.get("bldg:function") is None
+            and obj_.get("bldg:class") is None
+        ):
+            code = CANONICAL_TYPE_INSTALLATION_CODE.get(obj_.get("cgml_semantic_type"))
+            if code:
+                SubElement(feature_el, Q("bldg", "function")).text = code
 
         # CityGML 2.0: yearOfConstruction/yearOfDemolition (xs:gYear Format: YYYY)
         for key, el_name in (
@@ -2450,7 +2482,21 @@ def export_blender_to_citygml3(
         feat_id = _feature_id(obj)
         if _is_inline_child:
             # Write as inline child of the parent feature via the relation element
-            _relation = _CHILD_OBJ_PART_RELATIONS.get(_obj_feat)
+            _relation_key = _obj_feat
+            if _obj_feat in ("BuildingInstallation", "IntBuildingInstallation"):
+                # Ticket 04 / plan decision 13: cgml_source_role is the
+                # schema-neutral fact meant to survive a v2->v3->v2 round
+                # trip (v3 has no interior distinction, so a v3-imported
+                # object's cgml3_feature alone can't carry it back). Prefer
+                # cgml_source_role when the importer set it; fall back to
+                # cgml3_feature for objects that never went through the
+                # resolver (older imports, or authored fresh in Blender).
+                _role = obj.get("cgml_source_role")
+                if _role == "interior":
+                    _relation_key = "IntBuildingInstallation"
+                elif _role == "outer":
+                    _relation_key = "BuildingInstallation"
+            _relation = _CHILD_OBJ_PART_RELATIONS.get(_relation_key)
             if _relation:
                 _rel_ns, _rel_local, _feat_local = _relation
                 feature = SubElement(
@@ -2465,6 +2511,16 @@ def export_blender_to_citygml3(
         else:
             feature = SubElement(com, Q(ns_key, local_name))
             feature.set(f"{{{NS['gml']}}}id", feat_id)
+
+        # gml:name for BuildingInstallation/IntBuildingInstallation - this
+        # standard mesh-object path otherwise never writes it (unlike the
+        # curve/MultiPoint-only branches elsewhere in this file, which already
+        # do). Needed for ticket 04's round-trip: the resolver's name rung
+        # (shared/semantic_types.py) depends on gml:name surviving export,
+        # or a Balcony/Chimney identified only by name loses its identity on
+        # the next import.
+        if _obj_feat in ("BuildingInstallation", "IntBuildingInstallation") and obj.name and obj.name != feat_id:
+            SubElement(feature, Q("gml", "name")).text = obj.name
 
         # Store parent feature element so child objects can be written inline later.
         # Use the raw gml_id (before make_gml_id processing) as key because

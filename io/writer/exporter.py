@@ -31,6 +31,7 @@ from .crs_transform import GeoTransformer
 from ..reader.xml_utils import get_attr
 from ...ops.export_face_autofill import prepare_new_face_export_overrides
 from ...shared.export_helpers import object_is_viewport_visible
+from ...shared.semantic_types import CANONICAL_TYPE_INSTALLATION_CODE
 
 NON_EXPORT_GENERIC_ATTR_KEYS = {
     "image_path",
@@ -308,6 +309,20 @@ INTERNAL_ATTR_KEYS = {
     "cgml3_implicit_template_id",
     "structure_type",
     "structure_part",
+    # Ticket 04 property model (shared/semantic_types.py) - Blender-side
+    # bookkeeping, never rendered as generic attributes. cgml_source_role is
+    # inert here - CityGML 3 dropped the outer/interior wrapper distinction,
+    # so there is only ever bldg:buildingInstallation to write regardless of
+    # role (the io_v2 exporter is where the role actually drives a wrapper
+    # choice, for a v2->v3->v2 round trip). The rest either round-trip via
+    # the verbatim bldg:class/function/usage block or synthesize an explicit
+    # codelist value for objects with no source provenance - both already
+    # handled in _write_specific_attributes.
+    "cgml_semantic_type",
+    "cgml_subtype_origin",
+    "cgml_source_role",
+    "cgml_source_element",
+    "cgml_schema_version",
 }
 
 MATERIAL_INTERNAL_ATTR_KEYS = {
@@ -1536,6 +1551,25 @@ def export_blender_to_citygml3(
                             el.text = text
                     elif text:
                         SubElement(feature_el, Q("bldg", el_name)).text = text
+
+        # Ticket 04: a BuildingInstallation authored fresh in Blender - never
+        # imported from CityGML, so it has no source bldg:class/function/usage
+        # and no cgml_subtype_origin (the importer sets that on every object it
+        # creates, so its absence is the reliable "no source provenance"
+        # signal) - gets an explicit codelist value written from
+        # cgml_semantic_type. An imported installation always has
+        # cgml_subtype_origin set and round-trips its source class/function/
+        # usage verbatim via the generic block above; this must never add a
+        # fabricated value on top of that.
+        if (
+            obj_.get("cgml3_feature") in ("BuildingInstallation", "IntBuildingInstallation")
+            and "cgml_subtype_origin" not in obj_.keys()
+            and obj_.get("bldg:function") is None
+            and obj_.get("bldg:class") is None
+        ):
+            code = CANONICAL_TYPE_INSTALLATION_CODE.get(obj_.get("cgml_semantic_type"))
+            if code:
+                SubElement(feature_el, Q("bldg", "function")).text = code
 
         # Building – Geschosshöhen (MeasureOrNilReasonListType: space-separated list with uom)
         for key, el_name, uom_key in (
@@ -3388,6 +3422,13 @@ def export_blender_to_citygml3(
             if _hp_name and _hp_name != feat_id:
                 _n_el = SubElement(feature, Q("gml", "name"))
                 _n_el.text = _hp_name
+        elif (ns_key, local_name) == ("bldg", "BuildingInstallation") and obj.name and obj.name != feat_id:
+            # Ticket 04: the standard mesh path has no gml:name in general (see
+            # comment above), but BuildingInstallation needs it - the
+            # resolver's name rung (shared/semantic_types.py) depends on
+            # gml:name surviving export, or a Balcony/Chimney identified only
+            # by name loses its identity on the next import.
+            SubElement(feature, Q("gml", "name")).text = obj.name
 
         # Spezielle Behandlung für ReliefFeature (Container für reliefComponent)
         # WICHTIG: ReliefFeature MUSS mindestens ein reliefComponent enthalten (laut XSD)

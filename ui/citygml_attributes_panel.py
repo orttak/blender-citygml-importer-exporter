@@ -46,6 +46,14 @@ def get_gml_id(obj):
     return obj.get("gml_id")
 
 
+def get_semantic_type(obj):
+    """Get the resolved canonical semantic subtype and deciding rung (ticket 04,
+    shared/semantic_types.py) from object, e.g. ("Chimney", "name")."""
+    if obj is None:
+        return None, None
+    return obj.get("cgml_semantic_type"), obj.get("cgml_subtype_origin")
+
+
 def get_lod_level(obj):
     """Detect LOD level from object name or custom properties."""
     if obj is None:
@@ -290,7 +298,20 @@ class CGML3_PT_CoreAttributes(Panel):
             op.feature_type = feature_type
         
         layout.separator()
-        
+
+        # Semantic Type (ticket 04) - only meaningful for BuildingInstallation/
+        # IntBuildingInstallation objects; absent on everything else.
+        semantic_type, subtype_origin = get_semantic_type(obj)
+        if semantic_type:
+            row = layout.row()
+            row.label(text="Semantic Type:")
+            row.label(text=semantic_type, icon='MOD_BUILD')
+            if subtype_origin:
+                row = layout.row()
+                row.label(text="  from:")
+                row.label(text=subtype_origin)
+            layout.separator()
+
         # GML ID
         gml_id = get_gml_id(obj)
         row = layout.row()
