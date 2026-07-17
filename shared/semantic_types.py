@@ -1,0 +1,175 @@
+# Blender Plugin: 3DCityDB / CityGML - Importer / Exporter
+# Author: Virtual City Systems
+# Year: 2026
+"""
+Canonical semantic subtype resolver for CityGML building details.
+
+Decides whether a Window/Door/BuildingInstallation feature is a Window,
+Door, Balcony, Chimney, generic BuildingInstallation, or Unknown, and which
+rung of the priority chain decided it. Pure Python (no bpy, no XML), shared
+by both CityGML 2 and CityGML 3 readers so the priority chain lives in one
+place.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+from typing import Iterable, Mapping
+
+
+CANONICAL_TYPES = (
+    "Window",
+    "Door",
+    "Balcony",
+    "Chimney",
+    "BuildingInstallation",
+    "Unknown",
+)
+
+_UNKNOWN = "Unknown"
+_GENERIC_INSTALLATION = "BuildingInstallation"
+_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+
+_FEATURE_TYPE_MATCHES = {
+    "window": "Window",
+    "windowsurface": "Window",
+    "door": "Door",
+    "doorsurface": "Door",
+    "balcony": "Balcony",
+    "balconysurface": "Balcony",
+    "chimney": "Chimney",
+    "chimneysurface": "Chimney",
+}
+
+_ATTRIBUTE_MATCHES = {
+    "balcony": "Balcony",
+    "loggia": "Balcony",
+    "chimney": "Chimney",
+    "flue": "Chimney",
+    "window": "Window",
+    "windowsurface": "Window",
+    "door": "Door",
+    "doorsurface": "Door",
+    "buildinginstallation": "BuildingInstallation",
+}
+
+# BuildingInstallation's class/function/usage elements are gml:CodeType (a
+# free-form string plus an optional codeSpace attribute) in both CityGML 2
+# and 3 - see building.xsd, BuildingInstallationType. Unlike bldg:class on
+# Building itself, the standard does not ship a fixed enumeration for
+# installation subtypes, so there is no external authority code to defer to.
+# This is this project's own local codelist for BuildingInstallation class/
+# function/usage values, following the same convention already used by
+# shared/codelists.py for Building/WaterBody/Transportation/etc. It is the
+# source of truth for the ticket-03 fixtures under
+# docs/agent/semantic-hierarchy/fixtures/ - do not repurpose these codes for
+# anything else, and do not confuse them with shared/codelists.py's
+# BUILDING_CLASS/BUILDING_FUNCTION codes (those describe the Building, not a
+# BuildingInstallation, and use an unrelated numbering range).
+INSTALLATION_CLASS_CODES = {
+    "5010": "Balcony",
+    "5020": "Loggia",
+    "5030": "Chimney",
+    "5040": "Dormer",
+    "5050": "Outside stairs",
+    "5060": "Antenna",
+    "5070": "Other building installation",
+}
+INSTALLATION_FUNCTION_CODES = {**INSTALLATION_CLASS_CODES}
+INSTALLATION_USAGE_CODES = {**INSTALLATION_CLASS_CODES}
+
+_CODE_MATCHES = {
+    code: _ATTRIBUTE_MATCHES[description.lower()]
+    for code, description in INSTALLATION_CLASS_CODES.items()
+    if description.lower() in _ATTRIBUTE_MATCHES
+}
+
+
+@dataclass(frozen=True)
+class SemanticTypeVerdict:
+    canonical_type: str
+    origin: str
+    source_feature_type: str
+
+
+def resolve_semantic_type(
+    *,
+    source_feature_type: str = "",
+    class_value: str = "",
+    function_value: str = "",
+    usage_value: str = "",
+    generic_attributes: Mapping[str, object] | None = None,
+    name: str = "",
+) -> SemanticTypeVerdict:
+    """Resolve a CityGML building detail to a canonical semantic subtype.
+
+    The resolver accepts already-extracted strings and stays independent from
+    Blender and XML libraries so both schema readers can share it.
+    """
+
+    source_feature_type = str(source_feature_type or "")
+    checks = (
+        ("feature_type", (source_feature_type,)),
+        ("class", (class_value,)),
+        ("function", (function_value,)),
+        ("usage", (usage_value,)),
+        ("generic_attribute", _generic_attribute_values(generic_attributes or {})),
+    )
+    for origin, values in checks:
+        resolved = _resolve_values(values, feature_type=(origin == "feature_type"))
+        if resolved:
+            return SemanticTypeVerdict(resolved, origin, source_feature_type)
+
+    resolved_from_name = _resolve_name(name)
+    if resolved_from_name:
+        return SemanticTypeVerdict(resolved_from_name, "name", source_feature_type)
+
+    if _is_installation_feature(source_feature_type):
+        return SemanticTypeVerdict(_GENERIC_INSTALLATION, "generic", source_feature_type)
+
+    return SemanticTypeVerdict(_UNKNOWN, "unknown", source_feature_type)
+
+
+def _generic_attribute_values(attributes: Mapping[str, object]) -> Iterable[str]:
+    for key, value in attributes.items():
+        yield str(key)
+        if isinstance(value, (list, tuple, set)):
+            for item in value:
+                yield str(item)
+        else:
+            yield str(value)
+
+
+def _resolve_values(values: Iterable[object], *, feature_type: bool = False) -> str:
+    table = _FEATURE_TYPE_MATCHES if feature_type else _ATTRIBUTE_MATCHES
+    for value in values:
+        normalized = _normalize(value)
+        if not normalized:
+            continue
+        if normalized in table:
+            return table[normalized]
+        if not feature_type and normalized in _CODE_MATCHES:
+            return _CODE_MATCHES[normalized]
+    return ""
+
+
+def _resolve_name(value: object) -> str:
+    tokens = {_normalize(token) for token in _TOKEN_RE.findall(str(value or ""))}
+    tokens.discard("")
+    for token in tokens:
+        if token in _ATTRIBUTE_MATCHES:
+            return _ATTRIBUTE_MATCHES[token]
+    return ""
+
+
+def _is_installation_feature(value: object) -> bool:
+    normalized = _normalize(value)
+    return normalized in {"buildinginstallation", "intbuildinginstallation"}
+
+
+def _normalize(value: object) -> str:
+    text = str(value or "").strip().lower()
+    if ":" in text:
+        text = text.rsplit(":", 1)[1]
+    return re.sub(r"[^a-z0-9]+", "", text)
