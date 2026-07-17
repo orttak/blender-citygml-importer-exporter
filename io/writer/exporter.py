@@ -2414,10 +2414,23 @@ def export_blender_to_citygml3(
     empty_objs = [o for o in empty_objs if not o.get("_inline_exported")]
     objs = [o for o in objs if not o.get("_inline_exported")]
 
-    # Ensure outer_shell meshes are processed before their sibling parts/installations
-    # so that the Building feature element exists when children register themselves.
+    # Ensure outer_shell meshes and flat Building/BuildingPart meshes are
+    # processed before their sibling parts/installations, so that the
+    # Building feature element exists when children register themselves
+    # (see _inst_obj_to_building_el etc. above). structure_part ==
+    # "outer_shell" alone only covers hierarchical (Storey/Room) buildings;
+    # a flat Building/BuildingPart mesh (legacy or ticket 06/07 semantic-
+    # objects model) carries no structure_part but must sort first too.
+    # This mattered in practice only once streaming import existed (ticket
+    # 08, docs/agent/semantic-hierarchy): streaming creates BuildingInstallation
+    # objects before their parent Building (iterparse fires child 'end'
+    # events before the parent's), while the non-streaming DOM-based
+    # importer's candidate list always places a Building before its
+    # sub-features - so this gap was latent until streaming exposed it.
     def _mesh_sort_key(o):
         if o.get("structure_part") == "outer_shell":
+            return 0
+        if o.get("cgml3_feature") in ("Building", "BuildingPart"):
             return 0
         return 1
     objs.sort(key=_mesh_sort_key)

@@ -4042,8 +4042,74 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
         if filter_str.startswith('[') and filter_str.endswith(']'):
             filter_str = filter_str[1:-1]
         gml_id_filter = _parse_gml_id_filter(filter_str)
-    
+
     bbox_coords = resolve_scene_bbox_filter(context.scene.cgml3)
+
+    # Ticket 08 (docs/agent/semantic-hierarchy): the streaming path never
+    # ran the non-streaming importer's per-object attribute enrichment
+    # (cgml3_feature, bldg:class/function/usage, construction dates, the
+    # ticket 02/04 Balcony/Chimney subtype resolver) or the ticket 06
+    # semantic-object explode at all - regular (non-hierarchical) mesh
+    # objects only ever got a "feature_type" property, never
+    # "cgml3_feature", which the exporter and the ticket 07 hierarchy
+    # merge branch both key off. _enrich_streaming_object() brings this up
+    # to parity with import_citygml3_into_blender's equivalent inline code.
+    # bldg:class/function/usage/dates and the subtype resolver are
+    # unconditional in the non-streaming path too (not gated on
+    # use_semantic_objects) - only the explode itself is flag-gated.
+    try:
+        use_semantic_objects = bool(context.scene.cgml3.use_semantic_objects)
+    except Exception:
+        use_semantic_objects = False
+
+    def _enrich_streaming_object(obj, feat_elem, feat_ln, target_coll, is_mesh_instance=False):
+        obj["cgml3_feature"] = feat_ln
+
+        try:
+            bclass = feat_elem.findtext(".//bldg:class", namespaces=NS)
+            if bclass and bclass.strip():
+                obj["bldg:class"] = bclass.strip()
+            function = feat_elem.findtext(".//bldg:function", namespaces=NS)
+            if function and function.strip():
+                obj["bldg:function"] = function.strip()
+            usage = feat_elem.findtext(".//bldg:usage", namespaces=NS)
+            if usage and usage.strip():
+                obj["bldg:usage"] = usage.strip()
+        except Exception:
+            pass
+
+        try:
+            date_c = feat_elem.findtext(".//con:dateOfConstruction", namespaces=NS)
+            if date_c and date_c.strip():
+                obj["con:dateOfConstruction"] = date_c.strip()
+            date_d = feat_elem.findtext(".//con:dateOfDemolition", namespaces=NS)
+            if date_d and date_d.strip():
+                obj["con:dateOfDemolition"] = date_d.strip()
+        except Exception:
+            pass
+
+        if feat_ln == "BuildingInstallation":
+            try:
+                inst_name = feat_elem.findtext(".//gml:name", namespaces=NS) or ""
+                verdict = resolve_semantic_type(
+                    source_feature_type=feat_ln,
+                    class_value=obj.get("bldg:class", ""),
+                    function_value=obj.get("bldg:function", ""),
+                    usage_value=obj.get("bldg:usage", ""),
+                    name=inst_name,
+                )
+                obj["cgml_semantic_type"] = verdict.canonical_type
+                obj["cgml_subtype_origin"] = verdict.origin
+                obj["cgml_schema_version"] = "3.0"
+                obj["cgml_source_role"] = "outer"
+                obj["cgml_source_element"] = "bldg:buildingInstallation"
+                _apply_semantic_fallback_material(obj, verdict.canonical_type)
+            except Exception:
+                pass
+
+        if feat_ln in ("Building", "BuildingPart") and use_semantic_objects and not is_mesh_instance:
+            from .semantic_explode import explode_building_into_semantic_objects
+            explode_building_into_semantic_objects(obj, target_coll)
     
     # LOD filter
     lod_filter = None
@@ -4588,7 +4654,9 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                             geom_hash = _compute_geometry_hash(verts, faces)
                             if geom_hash:
                                 mesh_data = geometry_cache.get(geom_hash)
-                        
+
+                        is_mesh_instance_s = mesh_data is not None
+
                         if mesh_data is None:
                             # Create new mesh
                             if _is_hier_bldg_s:
@@ -4597,11 +4665,11 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                                 mesh_data = bpy.data.meshes.new(obj_name)
                             mesh_data.from_pydata(verts, [], faces)
                             # mesh_data.update()  # Deaktiviert für Performance
-                            
+
                             # Cache if significant size (using LRU cache)
                             if geom_hash and len(faces) > 5:
                                 geometry_cache.put(geom_hash, mesh_data)
-                        
+
                         if _is_hier_bldg_s:
                             # Create Building EMPTY as parent
                             building_empty_s = bpy.data.objects.new(obj_name, None)
@@ -4611,6 +4679,7 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                             building_empty_s["gml_id"] = feat_id
                             building_empty_s["gml_name"] = obj_name
                             building_empty_s["feature_type"] = feat_ln
+                            building_empty_s["cgml3_feature"] = feat_ln
                             building_empty_s["structure_type"] = "hierarchical"
                             id_to_obj[feat_id] = building_empty_s
 
@@ -4621,6 +4690,7 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                             obj["structure_part"] = "outer_shell"
                             obj["gml_id"] = f"{feat_id}_outer"
                             obj["feature_type"] = feat_ln
+                            obj["cgml3_feature"] = feat_ln
                         else:
                             # Create object with name from gml:name
                             obj = bpy.data.objects.new(obj_name, mesh_data)
@@ -4632,7 +4702,7 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                             if _is_storey_child_s:
                                 obj["structure_part"] = "storey"
                         feat_imported += 1
-                        
+
                         # Apply appearance (materials and textures)
                         # IMPORTANT: Always apply materials, even without appearance data
                         # This creates materials based on surface type for all faces
@@ -4653,13 +4723,18 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                             poly_also_in_solid=poly_also_in_solid,
                             filling_parent_surface_id_by_poly=filling_parent_surface_id_by_poly,
                         )
-                        
+
                         # Store common attributes (on EMPTY for hierarchical buildings)
                         if _is_hier_bldg_s:
                             _store_common_attributes(building_empty_s, feat_elem)
                         else:
                             _store_common_attributes(obj, feat_elem)
-                    
+                            if not _is_storey_child_s:
+                                _enrich_streaming_object(
+                                    obj, feat_elem, feat_ln, sub_coll,
+                                    is_mesh_instance=is_mesh_instance_s,
+                                )
+
                     # Clear batch
                     feature_batch = []
         
@@ -4716,7 +4791,9 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                     geom_hash = _compute_geometry_hash(verts, faces)
                     if geom_hash and geom_hash in GEOMETRY_CACHE:
                         mesh_data = GEOMETRY_CACHE[geom_hash]
-                
+
+                is_mesh_instance_r = mesh_data is not None
+
                 if mesh_data is None:
                     if _is_hier_bldg_r:
                         mesh_data = bpy.data.meshes.new(f"{obj_name}_OuterShell")
@@ -4724,10 +4801,10 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                         mesh_data = bpy.data.meshes.new(obj_name)
                     mesh_data.from_pydata(verts, [], faces)
                     mesh_data.update()
-                    
+
                     if geom_hash and len(faces) > 5:
                         GEOMETRY_CACHE[geom_hash] = mesh_data
-                
+
                 if _is_hier_bldg_r:
                     # Create Building EMPTY as parent
                     building_empty_r = bpy.data.objects.new(obj_name, None)
@@ -4737,6 +4814,7 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                     building_empty_r["gml_id"] = feat_id
                     building_empty_r["gml_name"] = obj_name
                     building_empty_r["feature_type"] = feat_ln
+                    building_empty_r["cgml3_feature"] = feat_ln
                     building_empty_r["structure_type"] = "hierarchical"
                     id_to_obj[feat_id] = building_empty_r
 
@@ -4746,6 +4824,7 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                     obj["structure_part"] = "outer_shell"
                     obj["gml_id"] = f"{feat_id}_outer"
                     obj["feature_type"] = feat_ln
+                    obj["cgml3_feature"] = feat_ln
                 else:
                     obj = bpy.data.objects.new(obj_name, mesh_data)
                     obj["gml_id"] = feat_id
@@ -4756,7 +4835,7 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                     if _is_storey_child_r:
                         obj["structure_part"] = "storey"
                 feat_imported += 1
-                
+
                 # Apply appearance (materials and textures)
                 # IMPORTANT: Always apply materials, even without appearance data
                 # This creates materials based on surface type for all faces
@@ -4777,11 +4856,16 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                     poly_also_in_solid=poly_also_in_solid,
                     filling_parent_surface_id_by_poly=filling_parent_surface_id_by_poly,
                 )
-                
+
                 if _is_hier_bldg_r:
                     _store_common_attributes(building_empty_r, feat_elem)
                 else:
                     _store_common_attributes(obj, feat_elem)
+                    if not _is_storey_child_r:
+                        _enrich_streaming_object(
+                            obj, feat_elem, feat_ln, sub_coll,
+                            is_mesh_instance=is_mesh_instance_r,
+                        )
                 
                 # Periodic memory monitoring and cleanup
                 if feat_imported % 100 == 0:

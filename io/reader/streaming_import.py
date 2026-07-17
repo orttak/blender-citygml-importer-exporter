@@ -171,13 +171,26 @@ def iter_features_streaming(
     gml_id_attr = f"{{{NS['gml']}}}id"
     
     # Feature types to extract (top-level features)
-    # NOTE: Sub-features like BuildingFurniture, BuildingInstallation are NOT listed here
-    # as they should be part of their parent feature (BuildingRoom, Building)
+    # NOTE (ticket 08, docs/agent/semantic-hierarchy): BuildingInstallation
+    # IS listed here, despite living inline inside its parent Building/
+    # BuildingPart. batch_process_geometries() (parallel_geometry.py)
+    # already excludes BuildingInstallation subtrees from the parent's own
+    # boundedBy geometry - "They are imported as separate objects and must
+    # not leak into the parent mesh" - mirroring the non-streaming
+    # iter_features() (geometry.py), which yields it as its own candidate
+    # feature. Without it listed here too, streaming excluded the geometry
+    # from the parent (correctly) but never extracted it anywhere else
+    # (incorrectly): BuildingInstallation features - e.g. Chimneys - were
+    # silently dropped from streaming imports entirely, regardless of the
+    # use_semantic_objects flag. BuildingFurniture and Bridge/Tunnel
+    # Installation likely have the identical gap; left unfixed since no
+    # fixture exercises them yet (see docs/agent/semantic-hierarchy).
     # NOTE: In streaming mode, we still use a hardcoded list for performance
     # as we can't parse root.nsmap before streaming starts
     feature_types = (
         'Building', 'BuildingPart', 'BuildingUnit', 'Storey',
-        'BuildingRoom',  # Contains buildingFurniture, buildingInstallation as sub-features
+        'BuildingRoom',  # Contains buildingFurniture as sub-features
+        'BuildingInstallation',
         'BuildingConstructiveElement', 'BuildingSubdivision',
         'Bridge', 'BridgePart', 'BridgeRoom',  # BridgeFurniture is sub-feature
         'BridgeConstructiveElement',
