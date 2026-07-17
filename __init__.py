@@ -490,6 +490,16 @@ class CGML3_Runtime(PropertyGroup):
         ),
     )
 
+    use_semantic_objects: BoolProperty(
+        name="Semantic Hierarchy (Building > WallSurface > Window/Door)",
+        default=False,
+        description=(
+            "CityGML 3 only, experimental: explode each Building's boundary surfaces "
+            "and openings into their own selectable objects instead of one flat mesh. "
+            "Export cannot round-trip this model yet - leave off unless you are testing it."
+        ),
+    )
+
     export_debug: BoolProperty(
         name="Export Debug (Console)",
         default=False,
@@ -692,7 +702,13 @@ class CGML3_PT_Filter(Panel):
         box.prop(cgml3, "import_local", text="Local Import (without georeference)")
         if cgml3.import_local:
             box.label(text="Objects will be imported at the origin (0,0,0)", icon='INFO')
-        
+
+        # Semantic hierarchy (ticket 06)
+        box = layout.box()
+        box.prop(cgml3, "use_semantic_objects")
+        if cgml3.use_semantic_objects:
+            box.label(text="Experimental - export cannot round-trip this model yet", icon='ERROR')
+
         # Mesh validate option with copy-data-path button
         box = layout.box()
         row = box.row(align=True)

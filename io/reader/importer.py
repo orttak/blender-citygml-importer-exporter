@@ -2770,6 +2770,23 @@ def import_citygml3_into_blender(path: str, context, *, import_appearance: bool 
         obj["cgml3_feature"] = feat_ln
         obj["gml_id"] = feat_id
 
+        # Ticket 06 (docs/agent/semantic-hierarchy): explode a flat Building/
+        # BuildingPart mesh into WallSurface/RoofSurface/GroundSurface objects
+        # with Window/Door openings parented under their owning surface.
+        # Only the flat path (no Storey/Room hierarchy, no shared/cached mesh
+        # instance) is eligible - a mesh instance is shared with other
+        # objects and must not be mutated. Behind use_semantic_objects,
+        # default off, so import is byte-identical to today unless a user
+        # opts in.
+        if feat_ln in ("Building", "BuildingPart") and not _is_hierarchical_building and not is_mesh_instance:
+            try:
+                use_semantic_objects = bool(context.scene.cgml3.use_semantic_objects)
+            except Exception:
+                use_semantic_objects = False
+            if use_semantic_objects:
+                from .semantic_explode import explode_building_into_semantic_objects
+                explode_building_into_semantic_objects(obj, _target_coll)
+
         # Store implicit LoD level if available (for export roundtrip)
         if is_implicit_instance and implicit_lod_level is not None:
             obj["cgml3_implicit_lod"] = implicit_lod_level
