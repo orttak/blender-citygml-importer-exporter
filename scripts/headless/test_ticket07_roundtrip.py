@@ -74,6 +74,16 @@ def main():
     window = next(o for o in bpy.data.objects if o.get("cgml3_feature") == "WindowSurface")
     for v in window.data.vertices:
         v.co.z += 2.5
+    # Ticket 09 (docs/agent/semantic-hierarchy): export now halts if a moved
+    # Window no longer lines up with its wall's opening - resync the wall to
+    # the Window's new position (Sync Opening -> Ring, the Window is the
+    # source of truth here) before re-exporting, same as a real user would.
+    for o in bpy.data.objects:
+        o.select_set(False)
+    window.select_set(True)
+    bpy.context.view_layer.objects.active = window
+    sync_res = bpy.ops.cgml3.sync_opening_to_ring()
+    assert sync_res == {'FINISHED'}, sync_res
     res = bpy.ops.cgml3.export_gml_file(filepath=out2)
     assert res == {'FINISHED'}, res
 

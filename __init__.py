@@ -22,6 +22,7 @@ from .ops import drag_drop
 from .ops import viewport_performance
 from .ops import join_object_parts
 from .ops import assign_object_part
+from .ops import ring_opening_sync
 from .ui import join_object_parts_panel
 from . import modeltyper
 
@@ -2736,6 +2737,9 @@ classes = (
     assign_object_part.CGML3_OT_AssignObjectPart,
     assign_object_part.CGML3_OT_DetachObjectPart,
     assign_object_part.CGML3_MT_AssignObjectPartContext,
+    ring_opening_sync.CGML3_OT_SyncRingToOpening,
+    ring_opening_sync.CGML3_OT_SyncOpeningToRing,
+    ring_opening_sync.CGML3_PT_RingOpeningSync,
 )
 
 def register():

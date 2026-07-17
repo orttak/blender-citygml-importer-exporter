@@ -896,6 +896,43 @@ def export_blender_to_citygml3(
                 "docs/agent/semantic-hierarchy/README.md decision 9)."
             )
 
+    def _assert_ring_opening_sync(building_obj) -> None:
+        """Ticket 09 (docs/agent/semantic-hierarchy): halt export if a
+        WallSurface's gml:interior ring no longer coincides with the
+        Window opening it fills - see shared/ring_opening_sync.py for the
+        pairing/tolerance rules. Doors are never checked (they own no wall
+        ring); an untouched import always passes (distance 0)."""
+        from ...shared.ring_opening_sync import (
+            RING_OPENING_SYNC_TOLERANCE_M,
+            check_ring_opening_sync,
+        )
+
+        desyncs = check_ring_opening_sync(building_obj)
+        if not desyncs:
+            return
+        feat_id = ""
+        try:
+            feat_id = str(building_obj.get("gml_id") or building_obj.name)
+        except Exception:
+            feat_id = getattr(building_obj, "name", "<unknown>")
+
+        lines = []
+        for pair in desyncs:
+            wall_id = str(pair.wall.get("gml_id") or pair.wall.name)
+            opening_id = str(pair.opening.get("gml_id") or pair.opening.name)
+            lines.append(
+                f"  - Window '{opening_id}' (object '{pair.opening.name}') no longer "
+                f"lines up with its wall's opening in '{wall_id}' (object "
+                f"'{pair.wall.name}') - off by {pair.distance:.3f} m "
+                f"(tolerance {RING_OPENING_SYNC_TOLERANCE_M:.3f} m)."
+            )
+        raise RuntimeError(
+            f"Building '{feat_id}' has {len(desyncs)} Window/wall-opening mismatch(es). "
+            "Export halted - a Window no longer matches the hole cut for it in its "
+            "wall. Use 'Sync Ring -> Opening' or 'Sync Opening -> Ring' (CityGML panel) "
+            "to fix, then re-export:\n" + "\n".join(lines)
+        )
+
     def _merge_semantic_hierarchy_mesh(building_obj, own_mesh, deps):
         """Return a new, unlinked Mesh combining ``own_mesh`` (the Building's
         own, possibly empty, leftover polygons) with every descendant
@@ -3379,6 +3416,7 @@ def export_blender_to_citygml3(
             _semantic_children = _collect_semantic_hierarchy_children(obj)
             _assert_no_semantic_hierarchy_mixed_state(obj, bool(_semantic_children))
             if _semantic_children:
+                _assert_ring_opening_sync(obj)
                 # obj_eval itself is untouched (still cleared by this loop's
                 # existing to_mesh_clear() calls below) - mesh, the local
                 # variable, now points at the merged, unlinked datablock.
