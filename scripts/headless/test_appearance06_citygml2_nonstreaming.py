@@ -309,6 +309,50 @@ check(diag.get("missing_invalid_appearance") == 1, f"S3b: missing_invalid_appear
 check(len(diag.get("warnings", [])) == 1, f"S3b: exactly one distinct warning recorded (got {diag.get('warnings')})")
 
 # ---------------------------------------------------------------------------
+# 3c. X3DMaterial with only emissiveColor (no diffuseColor) still counts as
+# a valid source material, per the README's "any of diffuse/emissive/
+# specular/transparency" policy (io_v2/reader/appearance.py::parse_x3d_materials
+# used to silently drop any X3DMaterial lacking diffuseColor - the same gap
+# ticket 04's code review found and fixed in io/reader/appearance.py for v3).
+# ---------------------------------------------------------------------------
+print("\n=== Scenario 3c: X3DMaterial with only emissiveColor is a valid material ===")
+_scratch_gml_emissive = Path(os.environ.get("TMPDIR", "/tmp")) / "appearance06_emissive_only_material.gml"
+_scratch_gml_emissive.write_text(
+    """<?xml version="1.0" encoding="UTF-8"?>
+<CityModel
+  xmlns="http://www.opengis.net/citygml/2.0"
+  xmlns:gml="http://www.opengis.net/gml"
+  xmlns:bldg="http://www.opengis.net/citygml/building/2.0"
+  xmlns:app="http://www.opengis.net/citygml/appearance/2.0"
+  xmlns:xlink="http://www.w3.org/1999/xlink">
+  <cityObjectMember>
+    <bldg:Building gml:id="SCRATCH_EMISSIVE_BUILDING">
+      <bldg:boundedBy><bldg:WallSurface gml:id="SCRATCH_EMISSIVE_WALL"><bldg:lod3MultiSurface><gml:MultiSurface gml:id="SCRATCH_EMISSIVE_WALL_MS"><gml:surfaceMember><gml:Polygon gml:id="SCRATCH_EMISSIVE_WALL_POLY"><gml:exterior><gml:LinearRing gml:id="SCRATCH_EMISSIVE_WALL_POLY_0_"><gml:posList srsDimension="3">0 0 0 0 1 0 0 1 1 0 0 1 0 0 0</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember></gml:MultiSurface></bldg:lod3MultiSurface></bldg:WallSurface></bldg:boundedBy>
+    </bldg:Building>
+  </cityObjectMember>
+  <app:appearanceMember>
+    <app:Appearance gml:id="SCRATCH_EMISSIVE_APPEARANCE">
+      <app:theme>Default</app:theme>
+      <app:surfaceDataMember>
+        <app:X3DMaterial gml:id="SCRATCH_EMISSIVE_MAT">
+          <app:isFront>true</app:isFront>
+          <app:emissiveColor>0.3 0.7 0.2</app:emissiveColor>
+          <app:target>#SCRATCH_EMISSIVE_WALL_POLY</app:target>
+        </app:X3DMaterial>
+      </app:surfaceDataMember>
+    </app:Appearance>
+  </app:appearanceMember>
+</CityModel>
+""",
+    encoding="utf-8",
+)
+fresh_import(_scratch_gml_emissive)
+expect_color("SCRATCH_EMISSIVE_WALL_POLY", (0.3, 0.7, 0.2), "S3c (emissiveColor-only material)")
+diag = diagnostics()
+check(diag.get("source_materials_used") == 1, f"S3c: source_materials_used == 1 (got {diag.get('source_materials_used')})")
+check(diag.get("semantic_fallback_used") == 0, f"S3c: semantic_fallback_used == 0, not dropped to fallback (got {diag.get('semantic_fallback_used')})")
+
+# ---------------------------------------------------------------------------
 # 4. Balcony/Chimney via class/function/usage/codelist
 # ---------------------------------------------------------------------------
 print("\n=== Scenario 4: installation subtype resolution ===")
