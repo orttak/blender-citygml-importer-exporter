@@ -917,6 +917,22 @@ def export_blender_to_citygml3(
             check_ring_opening_sync,
         )
 
+        # Interim "Cut Openings for Display" (ADR 0003) re-tessellates wall
+        # topology for viewing and marks touched objects; those holed meshes
+        # can't be re-exported. Fail with a specific, actionable message
+        # instead of the generic ring/opening desync below.
+        cut_objs = [
+            o for o in ([building_obj] + list(building_obj.children_recursive))
+            if o.get("cgml_display_cut")
+        ]
+        if cut_objs:
+            feat_id = str(building_obj.get("gml_id") or building_obj.name)
+            raise RuntimeError(
+                f"Building '{feat_id}' was modified by 'Cut Openings for Display' "
+                f"({len(cut_objs)} object(s)) - its wall holes were re-tessellated for "
+                "viewing and can no longer be exported. Re-import the source CityGML to export."
+            )
+
         desyncs = check_ring_opening_sync(building_obj)
         if not desyncs:
             return

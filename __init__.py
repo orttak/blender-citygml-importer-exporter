@@ -23,6 +23,7 @@ from .ops import viewport_performance
 from .ops import join_object_parts
 from .ops import assign_object_part
 from .ops import ring_opening_sync
+from .ops import cut_openings_display
 from .ui import join_object_parts_panel
 from . import modeltyper
 
@@ -2779,6 +2780,8 @@ classes = (
     ring_opening_sync.CGML3_OT_SyncRingToOpening,
     ring_opening_sync.CGML3_OT_SyncOpeningToRing,
     ring_opening_sync.CGML3_PT_RingOpeningSync,
+    cut_openings_display.CGML3_OT_CutOpeningsDisplay,
+    cut_openings_display.CGML3_PT_CutOpeningsDisplay,
 )
 
 def register():
