@@ -3912,40 +3912,53 @@ def import_citygml3_into_blender(path: str, context, *, import_appearance: bool 
     elapsed_time = time.time() - start_time
     print(f"[CityGML Import] Completed in {elapsed_time:.2f} seconds ({elapsed_time/60:.1f} minutes)")
 
-    # Appearance ticket 04: aggregated source-appearance/semantic-fallback
-    # diagnostics (shared/semantic_appearance.py). Stored on _IMPORT_CONTEXT
-    # (in addition to being printed) so headless tests can assert on the
-    # structured counts without scraping stdout.
-    _appearance_diag_report = {
-        "source_textures_used": appearance_diag_totals.source_textures_used,
-        "source_materials_used": appearance_diag_totals.source_materials_used,
-        "semantic_fallback_used": appearance_diag_totals.semantic_fallback_used,
-        "missing_invalid_appearance": appearance_diag_totals.missing_invalid_appearance,
-        "unknown_installation_subtypes": appearance_diag_totals.unknown_installation_subtypes,
-        "warnings": appearance_diag_warnings.entries(),
-        "unknown_subtype_values": appearance_unknown_subtype_summary.entries(),
-        "unknown_subtype_overflow": appearance_unknown_subtype_summary.overflow_count(),
-    }
-    _IMPORT_CONTEXT["appearance_diagnostics"] = _appearance_diag_report
-    print(
-        "[CityGML3][Appearance] source textures used: "
-        f"{appearance_diag_totals.source_textures_used} | source materials used: "
-        f"{appearance_diag_totals.source_materials_used} | semantic fallback: "
-        f"{appearance_diag_totals.semantic_fallback_used} | missing/invalid: "
-        f"{appearance_diag_totals.missing_invalid_appearance} | unknown installation subtypes: "
-        f"{appearance_diag_totals.unknown_installation_subtypes}"
+    # Appearance ticket 04/05: aggregated source-appearance/semantic-fallback
+    # diagnostics (shared/semantic_appearance.py), shared by the non-streaming
+    # and streaming (_import_citygml3_streaming) completion reports so the two
+    # paths can never drift apart in what they report.
+    _finalize_appearance_diagnostics(
+        appearance_diag_totals, appearance_diag_warnings, appearance_unknown_subtype_summary,
     )
-    if appearance_diag_warnings.distinct_count:
-        print(f"[CityGML3][Appearance] {appearance_diag_warnings.distinct_count} distinct warning(s):")
-        for value, count in appearance_diag_warnings.entries():
+
+
+def _finalize_appearance_diagnostics(totals, warnings, subtype_summary, *, label="CityGML3"):
+    """Build the aggregated appearance-diagnostics report dict, store it on
+    ``_IMPORT_CONTEXT`` (so headless tests can assert on structured counts
+    without scraping stdout), and print the same completion-report summary.
+    Shared by both the non-streaming and streaming (ticket 05) import paths
+    so they can't drift apart in what they report.
+    """
+    report = {
+        "source_textures_used": totals.source_textures_used,
+        "source_materials_used": totals.source_materials_used,
+        "semantic_fallback_used": totals.semantic_fallback_used,
+        "missing_invalid_appearance": totals.missing_invalid_appearance,
+        "unknown_installation_subtypes": totals.unknown_installation_subtypes,
+        "warnings": warnings.entries(),
+        "unknown_subtype_values": subtype_summary.entries(),
+        "unknown_subtype_overflow": subtype_summary.overflow_count(),
+    }
+    _IMPORT_CONTEXT["appearance_diagnostics"] = report
+    print(
+        f"[{label}][Appearance] source textures used: "
+        f"{totals.source_textures_used} | source materials used: "
+        f"{totals.source_materials_used} | semantic fallback: "
+        f"{totals.semantic_fallback_used} | missing/invalid: "
+        f"{totals.missing_invalid_appearance} | unknown installation subtypes: "
+        f"{totals.unknown_installation_subtypes}"
+    )
+    if warnings.distinct_count:
+        print(f"[{label}][Appearance] {warnings.distinct_count} distinct warning(s):")
+        for value, count in warnings.entries():
             print(f"  - {value} (x{count})")
-    if appearance_unknown_subtype_summary.distinct_count:
-        print("[CityGML3][Appearance] unknown installation subtype value(s):")
-        for value, count in appearance_unknown_subtype_summary.entries():
+    if subtype_summary.distinct_count:
+        print(f"[{label}][Appearance] unknown installation subtype value(s):")
+        for value, count in subtype_summary.entries():
             print(f"  - {value!r} (x{count})")
-        _overflow = appearance_unknown_subtype_summary.overflow_count()
-        if _overflow:
-            print(f"  ... and {_overflow} more distinct value(s)")
+        overflow = subtype_summary.overflow_count()
+        if overflow:
+            print(f"  ... and {overflow} more distinct value(s)")
+    return report
 
 
 def _resolve_streaming_installation_verdict(feat_elem, feat_ln):
@@ -3955,12 +3968,16 @@ def _resolve_streaming_installation_verdict(feat_elem, feat_ln):
     ``import_citygml3_into_blender``'s equivalent inline resolution so
     streaming's ``apply_materials_uvs`` calls get the correct palette entry
     too, instead of always falling back to the generic BuildingInstallation
-    color. Returns ``(verdict, unknown_subtype)``; ``verdict`` is ``None``
-    (and ``unknown_subtype`` False) for a non-BuildingInstallation feature or
-    on any parse failure.
+    color. Returns ``(verdict, unknown_subtype, unknown_value)``; ``verdict``
+    is ``None`` (``unknown_subtype`` False, ``unknown_value`` "") for a
+    non-BuildingInstallation feature or on any parse failure. ``unknown_value``
+    is the raw class/function/usage text that produced a generic verdict
+    despite having evidence - the same value the non-streaming path feeds
+    into ``appearance_unknown_subtype_summary`` (ticket 05: streaming must
+    populate that summary too, not just the counter).
     """
     if feat_ln != "BuildingInstallation":
-        return None, False
+        return None, False, ""
     try:
         inst_class = feat_elem.findtext(".//bldg:class", namespaces=NS) or ""
         inst_function = feat_elem.findtext(".//bldg:function", namespaces=NS) or ""
@@ -3973,20 +3990,27 @@ def _resolve_streaming_installation_verdict(feat_elem, feat_ln):
             usage_value=inst_usage,
             name=inst_name,
         )
-        unknown_subtype = (
-            verdict.origin == "generic"
-            and bool((inst_class or inst_function or inst_usage).strip())
-        )
-        return verdict, unknown_subtype
+        evidence = (inst_class or inst_function or inst_usage).strip()
+        unknown_subtype = verdict.origin == "generic" and bool(evidence)
+        unknown_value = evidence if unknown_subtype else ""
+        return verdict, unknown_subtype, unknown_value
     except Exception:
-        return None, False
+        return None, False, ""
 
 
 def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance: bool = True):
     import time
     import sys
     start_time = time.time()
-    
+
+    # Appearance ticket 05: aggregated diagnostics across every
+    # apply_materials_uvs() call in this streaming import, mirroring
+    # import_citygml3_into_blender's non-streaming totals so the completion
+    # report can't drift apart between the two paths.
+    appearance_diag_totals = AppearanceDiagnosticsCounters()
+    appearance_diag_warnings = DeduplicatedWarnings()
+    appearance_unknown_subtype_summary = new_unknown_subtype_summary()
+
     def print_console_progress(phase: str, current: int = 0, total: int = 0, percentage: float = 0):
         """Print progress bar to PowerShell console."""
         bar_length = 40
@@ -4121,7 +4145,7 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
             pass
 
         if feat_ln == "BuildingInstallation":
-            verdict, _ = _resolve_streaming_installation_verdict(feat_elem, feat_ln)
+            verdict, _, _ = _resolve_streaming_installation_verdict(feat_elem, feat_ln)
             if verdict is not None:
                 obj["cgml_semantic_type"] = verdict.canonical_type
                 obj["cgml_subtype_origin"] = verdict.origin
@@ -4733,10 +4757,12 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                         # Apply appearance (materials and textures)
                         # IMPORTANT: Always apply materials, even without appearance data
                         # This creates materials based on surface type for all faces
-                        _installation_verdict_s, _installation_unknown_subtype_s = (
+                        _installation_verdict_s, _installation_unknown_subtype_s, _installation_unknown_value_s = (
                             _resolve_streaming_installation_verdict(feat_elem, feat_ln)
                         )
-                        apply_materials_uvs(
+                        if _installation_unknown_subtype_s:
+                            appearance_unknown_subtype_summary.add(_installation_unknown_value_s)
+                        _appearance_counters_s, _appearance_warnings_s = apply_materials_uvs(
                             obj,
                             mesh_data,
                             surf_labels,
@@ -4758,6 +4784,16 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                             installation_unknown_subtype=_installation_unknown_subtype_s,
                             import_appearance_enabled=bool(import_appearance),
                         )
+                        if not is_mesh_instance_s:
+                            # Mirrors the non-streaming path's `if not
+                            # is_mesh_instance:` diagnostics skip: a
+                            # geometry-cache duplicate re-applies materials to
+                            # an already-counted shared mesh, so merging its
+                            # counters too would inflate streaming's totals
+                            # past non-streaming's for the same fixture.
+                            appearance_diag_totals.merge(_appearance_counters_s)
+                            for _warning_s in _appearance_warnings_s:
+                                appearance_diag_warnings.add(_warning_s)
 
                         # Store common attributes (on EMPTY for hierarchical buildings)
                         if _is_hier_bldg_s:
@@ -4874,10 +4910,12 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                 # Apply appearance (materials and textures)
                 # IMPORTANT: Always apply materials, even without appearance data
                 # This creates materials based on surface type for all faces
-                _installation_verdict_r, _installation_unknown_subtype_r = (
+                _installation_verdict_r, _installation_unknown_subtype_r, _installation_unknown_value_r = (
                     _resolve_streaming_installation_verdict(feat_elem, feat_ln)
                 )
-                apply_materials_uvs(
+                if _installation_unknown_subtype_r:
+                    appearance_unknown_subtype_summary.add(_installation_unknown_value_r)
+                _appearance_counters_r, _appearance_warnings_r = apply_materials_uvs(
                     obj,
                     mesh_data,
                     surf_labels,
@@ -4899,6 +4937,13 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                     installation_unknown_subtype=_installation_unknown_subtype_r,
                     import_appearance_enabled=bool(import_appearance),
                 )
+                if not is_mesh_instance_r:
+                    # See the hierarchical batch loop's matching comment: skip
+                    # merging a geometry-cache duplicate's counters, mirroring
+                    # the non-streaming path's `if not is_mesh_instance:` gate.
+                    appearance_diag_totals.merge(_appearance_counters_r)
+                    for _warning_r in _appearance_warnings_r:
+                        appearance_diag_warnings.add(_warning_r)
 
                 if _is_hier_bldg_r:
                     _store_common_attributes(building_empty_r, feat_elem)
@@ -5124,6 +5169,14 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
     print_console_progress("Import abgeschlossen", percentage=100)
     print()  # Newline
     
+    # Appearance ticket 05: same aggregated diagnostics report as the
+    # non-streaming path (see _finalize_appearance_diagnostics). Distinct
+    # label so the printed report can be attributed to the streaming path.
+    _finalize_appearance_diagnostics(
+        appearance_diag_totals, appearance_diag_warnings, appearance_unknown_subtype_summary,
+        label="CityGML3 Streaming",
+    )
+
     # Log import time
     elapsed_time = time.time() - start_time
     print(f"[CityGML Streaming Import] Completed in {elapsed_time:.2f} seconds ({elapsed_time/60:.1f} minutes)")
