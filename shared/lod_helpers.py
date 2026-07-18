@@ -5,6 +5,10 @@
 
 from __future__ import annotations
 
+try:
+    from .object_helpers import breadth_first_descendants, safe_get as _safe_get
+except ImportError:  # Direct-file loading used by pure-Python unit tests.
+    from shared.object_helpers import breadth_first_descendants, safe_get as _safe_get
 
 OPENING_SURFACE_TYPES = {"Window", "Door", "WindowSurface", "DoorSurface"}
 
@@ -35,13 +39,6 @@ def read_lod_value(value):
     except Exception:
         return None
     return lod if lod in {0, 1, 2, 3, 4} else None
-
-
-def _safe_get(id_block, key, default=None):
-    try:
-        return id_block.get(key, default)
-    except Exception:
-        return default
 
 
 def _safe_set(id_block, key, value) -> bool:
@@ -136,25 +133,16 @@ def _mesh_receivers(obj):
         return [obj]
 
     receivers = []
-    stack = list(getattr(obj, "children", []) or [])
-    while stack:
-        child = stack.pop(0)
+    for child in breadth_first_descendants(obj):
         if getattr(child, "type", None) == "MESH":
             receivers.append(child)
-        stack.extend(list(getattr(child, "children", []) or []))
     return receivers
 
 
 def _descendants(obj):
     if obj is None:
         return []
-    result = []
-    stack = list(getattr(obj, "children", []) or [])
-    while stack:
-        child = stack.pop(0)
-        result.append(child)
-        stack.extend(list(getattr(child, "children", []) or []))
-    return result
+    return list(breadth_first_descendants(obj))
 
 
 def _object_lod(obj):

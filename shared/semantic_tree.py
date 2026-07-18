@@ -60,12 +60,10 @@ from dataclasses import dataclass
 import json
 from typing import Any, Iterable, Mapping, Tuple
 
-
-def _safe_get(block: Any, key: str, default: Any = None) -> Any:
-    try:
-        return block.get(key, default)
-    except Exception:
-        return default
+try:
+    from .object_helpers import safe_get as _safe_get
+except ImportError:  # Direct-file loading used by pure-Python unit tests.
+    from shared.object_helpers import safe_get as _safe_get
 
 
 def _text(value: Any) -> str:

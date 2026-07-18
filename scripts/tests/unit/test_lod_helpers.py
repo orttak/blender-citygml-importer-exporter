@@ -133,3 +133,18 @@ def test_lod_export_policy_name_is_the_current_unfiltered_behaviour():
     assert lod_helpers.LOD_EXPORT_POLICY_NAME == "Preserve Available Higher-LoD Details"
     assert isinstance(lod_helpers.LOD_EXPORT_POLICY_DESCRIPTION, str)
     assert lod_helpers.LOD_EXPORT_POLICY_DESCRIPTION
+
+
+def test_mesh_receivers_and_descendants_keep_breadth_first_order():
+    root = FakeObject("Root")
+    mesh_a = FakeObject("Mesh A", obj_type="MESH", parent=root)
+    empty = FakeObject("Empty", parent=root)
+    mesh_b = FakeObject("Mesh B", obj_type="MESH", parent=root)
+    nested_mesh = FakeObject("Nested Mesh", obj_type="MESH", parent=empty)
+
+    assert [obj.name for obj in lod_helpers._descendants(root)] == [
+        "Mesh A", "Empty", "Mesh B", "Nested Mesh"
+    ]
+    assert [obj.name for obj in lod_helpers._mesh_receivers(root)] == [
+        "Mesh A", "Mesh B", "Nested Mesh"
+    ]

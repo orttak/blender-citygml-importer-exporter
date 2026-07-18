@@ -57,6 +57,7 @@ from typing import NamedTuple
 import bpy
 from mathutils import Vector
 
+from .object_helpers import breadth_first_descendants
 from .semantic_tree import _is_boundary_surface, _is_opening
 
 # 1 cm. Chosen to absorb float round-trip noise (local<->world matrix
@@ -82,15 +83,15 @@ def _is_window_opening(obj) -> bool:
 def _collect_semantic_children(building_obj):
     """Every descendant boundary-surface/opening MESH object of
     ``building_obj``, not descending into nested Building/BuildingPart
-    parts. Deliberately duplicated from (rather than imported out of) the
-    equivalent closure in ``io/writer/exporter.py`` - that copy is a
-    nested function local to the export closure and not importable; this
-    codebase's established convention (ticket 08) is duplication here over
-    a forced shared refactor of an unrelated module's internals."""
+    parts. The common breadth-first walk lives in ``object_helpers``; this
+    function keeps only the semantic collection and boundary rules."""
     collected = []
-    stack = list(getattr(building_obj, "children", []) or [])
-    while stack:
-        child = stack.pop(0)
+    for child in breadth_first_descendants(
+        building_obj,
+        should_descend=lambda candidate: str(
+            candidate.get("cgml3_feature") or ""
+        ).strip() not in ("Building", "BuildingPart"),
+    ):
         feat = str(child.get("cgml3_feature") or "").strip()
         if feat in ("Building", "BuildingPart"):
             continue
@@ -98,7 +99,6 @@ def _collect_semantic_children(building_obj):
             _is_boundary_surface(child) or _is_opening(child)
         ):
             collected.append(child)
-        stack.extend(list(getattr(child, "children", []) or []))
     return collected
 
 
