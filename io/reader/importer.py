@@ -31,6 +31,11 @@ from ...shared.feature_parser import parse_all_feature_type_attributes
 from ...shared.attribute_utils import parse_generic_attributes_common
 from ...shared.materials_common import normalize_crs_to_epsg, extract_vertical_epsg
 from ...shared.semantic_types import resolve_semantic_type
+from ...shared.semantic_appearance import (
+    AppearanceDiagnosticsCounters,
+    DeduplicatedWarnings,
+    new_unknown_subtype_summary,
+)
 from ...common.filter_utils import resolve_scene_bbox_filter
 
 import re
@@ -1167,86 +1172,6 @@ def _feature_has_implicit_geometry(feat_el) -> bool:
     return False
 
 
-# Ticket 04: distinct fallback colors for the CGML_<Type> materials applied
-# only when an installation has no source appearance at all.
-_SEMANTIC_FALLBACK_MATERIAL_COLORS = {
-    "Chimney": (0.35, 0.22, 0.18, 1.0),  # brick red-brown
-    "Balcony": (0.55, 0.55, 0.6, 1.0),   # neutral grey
-}
-
-
-_DEFAULT_MATERIAL_RGB = (0.8, 0.8, 0.8)
-
-
-def _installation_has_source_appearance(obj) -> bool:
-    """True if any face material carries a real texture or explicit source
-    color, per get_or_create_material_by_name (io/reader/materials.py).
-    Cannot use Material.use_nodes as the signal - Blender defaults new
-    materials to use_nodes=True regardless, so its "no appearance" fast path
-    (mat.diffuse_color = default grey, nothing else) is not distinguishable
-    that way. Unlike io_v2/reader/materials.py, this module's version of
-    get_or_create_material_by_name never stores an x3d_diffuseColor_r marker
-    property, so an explicit source color has to be detected from the BSDF
-    Base Color it wrote instead - anything other than the (0.8, 0.8, 0.8)
-    default the function itself falls back to when color is absent."""
-    try:
-        for m in obj.data.materials:
-            if not m:
-                continue
-            if "x3d_diffuseColor_r" in m.keys():
-                return True
-            if m.use_nodes and m.node_tree:
-                for node in m.node_tree.nodes:
-                    if node.type == "TEX_IMAGE" and getattr(node, "image", None) is not None:
-                        return True
-                    if node.type == "BSDF_PRINCIPLED":
-                        try:
-                            r, g, b, _a = node.inputs["Base Color"].default_value
-                        except Exception:
-                            continue
-                        if any(
-                            abs(v - default) > 1e-4
-                            for v, default in zip((r, g, b), _DEFAULT_MATERIAL_RGB)
-                        ):
-                            return True
-        return False
-    except Exception:
-        return False
-
-
-def _apply_semantic_fallback_material(obj, canonical_type: str) -> None:
-    """CGML_Chimney / CGML_Balcony fallback material - only where the source
-    gave this installation no appearance of its own (ticket 04)."""
-    color = _SEMANTIC_FALLBACK_MATERIAL_COLORS.get(canonical_type)
-    if color is None or _installation_has_source_appearance(obj):
-        return
-
-    # Preserve the surface-semantic custom properties the exporter depends on
-    # (_apply_surface_semantics, io/reader/materials.py). Proven: dropping
-    # SurfaceTyp/surface_type/Typ makes the exporter fall back to a generic
-    # surface classification, turning each installation's faces into brand
-    # new WallSurface features instead of staying BuildingInstallation faces.
-    existing = next((m for m in obj.data.materials if m), None)
-    surface_props = {}
-    if existing is not None:
-        for key in ("SurfaceTyp", "surface_type", "Typ"):
-            if key in existing.keys():
-                surface_props[key] = existing[key]
-
-    mat_name = f"CGML_{canonical_type}"
-    mat = bpy.data.materials.get(mat_name)
-    if mat is None:
-        mat = bpy.data.materials.new(name=mat_name)
-        mat.diffuse_color = color
-    for key, value in surface_props.items():
-        mat[key] = value
-
-    obj.data.materials.clear()
-    obj.data.materials.append(mat)
-    for poly in obj.data.polygons:
-        poly.material_index = 0
-
-
 def import_citygml3_into_blender(path: str, context, *, import_appearance: bool = True):
     import time
     import sys
@@ -1296,6 +1221,12 @@ def import_citygml3_into_blender(path: str, context, *, import_appearance: bool 
             _IMPORT_CONTEXT["mesh_validate"] = bool(context.scene.cgml3.mesh_validate)
     except Exception:
         _IMPORT_CONTEXT["mesh_validate"] = True
+
+    # Appearance ticket 04: aggregated diagnostics across every apply_materials_uvs()
+    # call in this import, plus deduplicated warning summaries for the completion report.
+    appearance_diag_totals = AppearanceDiagnosticsCounters()
+    appearance_diag_warnings = DeduplicatedWarnings()
+    appearance_unknown_subtype_summary = new_unknown_subtype_summary()
 
     # Check if streaming import should be used (threshold configurable in UI)
     from .streaming_import import should_use_streaming, is_streaming_available
@@ -2727,10 +2658,43 @@ def import_citygml3_into_blender(path: str, context, *, import_appearance: bool 
             except Exception:
                 pass
 
+        # Appearance ticket 04: resolve this BuildingInstallation's Balcony/
+        # Chimney/generic subtype up front - before apply_materials_uvs runs -
+        # so per-polygon fallback coloring below already uses the correct
+        # palette entry instead of the generic BuildingInstallation one. The
+        # class/function/usage/name attributes are read directly from `feat`
+        # here (the obj["bldg:*"] custom properties this reuses further down
+        # are not written until after apply_materials_uvs runs today).
+        _installation_verdict = None
+        _installation_unknown_subtype = False
+        if feat_ln == "BuildingInstallation":
+            try:
+                _inst_class = feat.findtext(".//bldg:class", namespaces=NS) or ""
+                _inst_function = feat.findtext(".//bldg:function", namespaces=NS) or ""
+                _inst_usage = feat.findtext(".//bldg:usage", namespaces=NS) or ""
+                _inst_name = feat.findtext(".//gml:name", namespaces=NS) or ""
+                _installation_verdict = resolve_semantic_type(
+                    source_feature_type=feat_ln,
+                    class_value=_inst_class,
+                    function_value=_inst_function,
+                    usage_value=_inst_usage,
+                    name=_inst_name,
+                )
+                _installation_unknown_subtype = (
+                    _installation_verdict.origin == "generic"
+                    and bool((_inst_class or _inst_function or _inst_usage).strip())
+                )
+                if _installation_unknown_subtype:
+                    _unknown_value = (_inst_class or _inst_function or _inst_usage).strip()
+                    appearance_unknown_subtype_summary.add(_unknown_value)
+            except Exception:
+                _installation_verdict = None
+                _installation_unknown_subtype = False
+
         # UVs und Materialien zuweisen, solange Face-Reihenfolge noch 1:1 zu surf_labels passt
         # Skip UV/material assignment for mesh instances (already set on original)
         if not is_mesh_instance:
-            apply_materials_uvs(
+            _appearance_counters, _appearance_warnings = apply_materials_uvs(
                 obj,
                 mesh,
                 surf_labels,
@@ -2746,8 +2710,19 @@ def import_citygml3_into_blender(path: str, context, *, import_appearance: bool 
                 compositesurface_id_by_poly=compositesurface_id_by_poly,
                 poly_also_in_solid=poly_also_in_solid,  # NEU: Markierung für Solid-Duplikate
                 filling_parent_surface_id_by_poly=filling_parent_surface_id_by_poly,
+                installation_semantic_type=(
+                    _installation_verdict.canonical_type if _installation_verdict else None
+                ),
+                installation_unknown_subtype=_installation_unknown_subtype,
+                import_appearance_enabled=bool(import_appearance),
             )
-
+            appearance_diag_totals.source_textures_used += _appearance_counters.source_textures_used
+            appearance_diag_totals.source_materials_used += _appearance_counters.source_materials_used
+            appearance_diag_totals.semantic_fallback_used += _appearance_counters.semantic_fallback_used
+            appearance_diag_totals.missing_invalid_appearance += _appearance_counters.missing_invalid_appearance
+            appearance_diag_totals.unknown_installation_subtypes += _appearance_counters.unknown_installation_subtypes
+            for _warning in _appearance_warnings:
+                appearance_diag_warnings.add(_warning)
 
             # Danach darf validate/update die interne Reihenfolge ändern – die UVs hängen schon an den Loops
             # PERFORMANCE: validate/update deaktiviert, da from_pydata bereits valide Meshes erzeugt
@@ -2943,22 +2918,14 @@ def import_citygml3_into_blender(path: str, context, *, import_appearance: bool 
         # CityGML 3 dropped IntBuildingInstallation and the outer/interior wrapper
         # distinction entirely (bldg:buildingInstallation is the only wrapper), so
         # role is always "outer" here.
-        if feat_ln == "BuildingInstallation":
+        if feat_ln == "BuildingInstallation" and _installation_verdict is not None:
             try:
-                inst_name = feat.findtext(".//gml:name", namespaces=NS) or ""
-                verdict = resolve_semantic_type(
-                    source_feature_type=feat_ln,
-                    class_value=obj.get("bldg:class", ""),
-                    function_value=obj.get("bldg:function", ""),
-                    usage_value=obj.get("bldg:usage", ""),
-                    name=inst_name,
-                )
+                verdict = _installation_verdict
                 obj["cgml_semantic_type"] = verdict.canonical_type
                 obj["cgml_subtype_origin"] = verdict.origin
                 obj["cgml_schema_version"] = "3.0"
                 obj["cgml_source_role"] = "outer"
                 obj["cgml_source_element"] = "bldg:buildingInstallation"
-                _apply_semantic_fallback_material(obj, verdict.canonical_type)
             except Exception:
                 pass
 
@@ -3949,6 +3916,41 @@ def import_citygml3_into_blender(path: str, context, *, import_appearance: bool 
     elapsed_time = time.time() - start_time
     print(f"[CityGML Import] Completed in {elapsed_time:.2f} seconds ({elapsed_time/60:.1f} minutes)")
 
+    # Appearance ticket 04: aggregated source-appearance/semantic-fallback
+    # diagnostics (shared/semantic_appearance.py). Stored on _IMPORT_CONTEXT
+    # (in addition to being printed) so headless tests can assert on the
+    # structured counts without scraping stdout.
+    _appearance_diag_report = {
+        "source_textures_used": appearance_diag_totals.source_textures_used,
+        "source_materials_used": appearance_diag_totals.source_materials_used,
+        "semantic_fallback_used": appearance_diag_totals.semantic_fallback_used,
+        "missing_invalid_appearance": appearance_diag_totals.missing_invalid_appearance,
+        "unknown_installation_subtypes": appearance_diag_totals.unknown_installation_subtypes,
+        "warnings": appearance_diag_warnings.entries(),
+        "unknown_subtype_values": appearance_unknown_subtype_summary.entries(),
+        "unknown_subtype_overflow": appearance_unknown_subtype_summary.overflow_count(),
+    }
+    _IMPORT_CONTEXT["appearance_diagnostics"] = _appearance_diag_report
+    print(
+        "[CityGML3][Appearance] source textures used: "
+        f"{appearance_diag_totals.source_textures_used} | source materials used: "
+        f"{appearance_diag_totals.source_materials_used} | semantic fallback: "
+        f"{appearance_diag_totals.semantic_fallback_used} | missing/invalid: "
+        f"{appearance_diag_totals.missing_invalid_appearance} | unknown installation subtypes: "
+        f"{appearance_diag_totals.unknown_installation_subtypes}"
+    )
+    if appearance_diag_warnings.distinct_count:
+        print(f"[CityGML3][Appearance] {appearance_diag_warnings.distinct_count} distinct warning(s):")
+        for value, count in appearance_diag_warnings.entries():
+            print(f"  - {value} (x{count})")
+    if appearance_unknown_subtype_summary.distinct_count:
+        print("[CityGML3][Appearance] unknown installation subtype value(s):")
+        for value, count in appearance_unknown_subtype_summary.entries():
+            print(f"  - {value!r} (x{count})")
+        _overflow = appearance_unknown_subtype_summary.overflow_count()
+        if _overflow:
+            print(f"  ... and {_overflow} more distinct value(s)")
+
 
 def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance: bool = True):
     import time
@@ -4103,7 +4105,10 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                 obj["cgml_schema_version"] = "3.0"
                 obj["cgml_source_role"] = "outer"
                 obj["cgml_source_element"] = "bldg:buildingInstallation"
-                _apply_semantic_fallback_material(obj, verdict.canonical_type)
+                # Appearance ticket 04 (ADR 0002) deleted the old whole-object
+                # Balcony/Chimney fallback mechanism this used to call here.
+                # Streaming's own polygon-level resolver wiring is ticket 05 -
+                # this path currently applies no fallback color at all.
             except Exception:
                 pass
 

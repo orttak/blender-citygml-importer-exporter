@@ -5,7 +5,17 @@ import bpy, bmesh
 from .appearance import _resolve_image_path
 from .xml_utils import _norm_id
 from ...shared.materials_common import normalize_crs_to_epsg
+from ...shared.semantic_appearance import (
+    AppearanceDiagnosticsCounters,
+    KIND_FALLBACK,
+    KIND_MATERIAL,
+    MaterialDescriptor,
+    PolygonAppearanceContext,
+    TextureDescriptor,
+    resolve_appearance,
+)
 import json
+import os
 import re
 
 # OPTIMIZATION: Global Material Cache für Deduplizierung
@@ -130,6 +140,55 @@ def _is_thematic_interior_surface(label: str) -> bool:
     return st in ("InteriorWallSurface", "CeilingSurface", "FloorSurface")
 
 
+# ---------------------------------------------------------------------------
+# Appearance ticket 04: polygon-level source-appearance / semantic-fallback
+# resolution (shared/semantic_appearance.py). See module docstring there for
+# the precedence policy this wires into per-polygon material creation below.
+# ---------------------------------------------------------------------------
+
+
+def _palette_semantic_type(surface_type: str, installation_semantic_type: str | None) -> str:
+    """Map an already-computed ``surface_type`` label to the palette's
+    semantic-type key. ``WindowSurface``/``DoorSurface`` (CityGML 3's con:
+    module spelling) collapse onto the palette's ``Window``/``Door`` keys.
+    A ``BuildingInstallation`` polygon resolves to its already-decided
+    Balcony/Chimney/generic subtype (``shared/semantic_types.py``) when the
+    caller supplies one - this module never resolves subtypes itself."""
+    if surface_type in ("Window", "WindowSurface"):
+        return "Window"
+    if surface_type in ("Door", "DoorSurface"):
+        return "Door"
+    if surface_type == "BuildingInstallation" and installation_semantic_type:
+        return installation_semantic_type
+    return surface_type
+
+
+def _probe_texture_image(texfile: str | None) -> tuple[bool, bool]:
+    """Check whether a resolved texture path exists on disk and whether
+    Blender can actually load it - the two facts ``TextureDescriptor``
+    needs beyond "something referenced this polygon". Uses
+    ``check_existing=True`` so this reuses the same cached ``bpy.data.images``
+    entry the material-creation path below loads anyway - no extra I/O."""
+    if not texfile:
+        return False, False
+    try:
+        abs_path = bpy.path.abspath(texfile)
+    except Exception:
+        abs_path = texfile
+    try:
+        exists = os.path.isfile(abs_path)
+    except Exception:
+        exists = False
+    if not exists:
+        return False, False
+    try:
+        img = bpy.data.images.load(abs_path, check_existing=True)
+        loads = img is not None
+    except Exception:
+        loads = False
+    return exists, loads
+
+
 def _apply_surface_semantics(
     mat,
     surface_type: str,
@@ -220,6 +279,10 @@ def get_or_create_material_by_name(name: str, texfile: str | None, color=None):
             bsdf.inputs["Base Color"].default_value = rgba
         except Exception:
             pass
+        # Also set diffuse_color so Solid shading matches Material Preview/
+        # Rendered (appearance ticket 04) - the BSDF alone only affects the
+        # latter two.
+        mat.diffuse_color = rgba
     else:
         # Fast path: no texture, no custom color → lightweight material (no node tree)
         mat.diffuse_color = rgba
@@ -315,6 +378,11 @@ def _get_or_create_material_fast(name, texfile, color):
             bsdf.inputs["Base Color"].default_value = rgba
         except Exception:
             pass
+    # Also set diffuse_color so Solid shading matches Material Preview/
+    # Rendered (appearance ticket 04) - the BSDF alone only affects the
+    # latter two. Harmless no-op for the texture branch (stays at rgba's
+    # (0.8, 0.8, 0.8) default there, same as before this ticket).
+    mat.diffuse_color = rgba
 
     # Als Template registrieren für spätere Materialien mit gleichen visuellen Eigenschaften
     _node_tree_template_cache[visual_key] = mat.name
@@ -387,12 +455,17 @@ def apply_materials_uvs(
     compositesurface_id_by_poly=None,
     poly_also_in_solid=None,  # NEU: Markierung für Polygone die auch in Solid vorkommen
     filling_parent_surface_id_by_poly=None,  # NEU: Parent-Surface-ID für fillingSurface-Kinder
+    installation_semantic_type=None,  # appearance ticket 04: resolved Balcony/Chimney/generic subtype for this object, if it is a BuildingInstallation
+    installation_unknown_subtype=False,  # appearance ticket 04: True if the above subtype is an unresolved BuildingInstallation value (diagnostics only)
+    import_appearance_enabled=True,  # appearance ticket 04: forces semantic fallback (diagnostics: fallback_reason="disabled") when False
 ):
     ptex_by_poly = ptex_by_poly or {}
     surface_attrs_by_poly = surface_attrs_by_poly or {}
     surface_id_by_poly = surface_id_by_poly or {}
     multisurface_id_by_poly = multisurface_id_by_poly or {}
     compositesurface_id_by_poly = compositesurface_id_by_poly or {}
+    appearance_counters = AppearanceDiagnosticsCounters()
+    appearance_warnings = []
     poly_also_in_solid = poly_also_in_solid or {}  # NEU
     filling_parent_surface_id_by_poly = filling_parent_surface_id_by_poly or {}  # NEU
 
@@ -588,9 +661,70 @@ def apply_materials_uvs(
         )
         
         # NOTE: avoid noisy debug prints in normal operation
-        
+
+        # Appearance ticket 04: resolve this polygon's effective appearance
+        # (valid source texture -> valid source material -> semantic
+        # fallback) independently of every other polygon in this object -
+        # ADR 0001. Mirrors the same ptex_poly/ptex/gtex precedence the UV
+        # application below uses, so "has usable UV" reflects what will
+        # actually be applied.
+        _ptex_poly_for_uv = ptex_by_poly.get(poly_id) if not (ptex and ptex.get("uv")) else None
+        _has_usable_uv = bool(
+            (_ptex_poly_for_uv and len(_ptex_poly_for_uv.get("uv") or []) >= 3)
+            or (ptex and len(ptex.get("uv") or []) >= 3)
+            or gtex
+        )
+        _texture_target_resolves = bool(
+            ptex or ptex_by_poly.get(poly_id) or gtex or poly_to_image.get(poly_id)
+        )
+        if _texture_target_resolves and texfile:
+            _image_exists, _image_loads = _probe_texture_image(texfile)
+        else:
+            _image_exists, _image_loads = False, False
+        texture_descriptor = TextureDescriptor(
+            target_resolves=_texture_target_resolves,
+            image_exists=_image_exists,
+            image_loads=_image_loads,
+            has_usable_uv=_has_usable_uv,
+        )
+        material_descriptor = MaterialDescriptor(
+            target_resolves=color is not None,
+            has_usable_property=color is not None,
+        )
+        appearance_context = PolygonAppearanceContext(
+            semantic_type=_palette_semantic_type(surface_type, installation_semantic_type),
+            source_texture=texture_descriptor,
+            source_material=material_descriptor,
+            import_appearance_enabled=import_appearance_enabled,
+            unknown_installation_subtype=bool(
+                installation_unknown_subtype and surface_type == "BuildingInstallation"
+            ),
+        )
+        appearance_resolution = resolve_appearance(appearance_context)
+        appearance_counters.record(appearance_resolution)
+
+        if appearance_resolution.kind == KIND_FALLBACK:
+            # Neither a valid source texture nor a valid source material
+            # exists at this point (both are prerequisites of "material"/
+            # "texture" kinds below) - color is always None here.
+            effective_texfile = None
+            effective_color = appearance_resolution.palette_color
+            if appearance_resolution.fallback_reason == "invalid":
+                if _texture_target_resolves and texfile and not (_image_exists and _image_loads):
+                    appearance_warnings.append(f"missing/invalid texture: {texfile}")
+                elif _texture_target_resolves and not _has_usable_uv:
+                    appearance_warnings.append(f"texture with no usable UV coordinates: {texfile or poly_id}")
+                elif material_descriptor.target_resolves and not material_descriptor.has_usable_property:
+                    appearance_warnings.append(f"invalid source material for polygon {poly_id}")
+        elif appearance_resolution.kind == KIND_MATERIAL:
+            effective_texfile = None
+            effective_color = color
+        else:
+            effective_texfile = texfile
+            effective_color = None
+
         # OPTIMIZED: Template-basierte Material-Erstellung + cached Slot-Lookup
-        mat = _get_or_create_material_fast(mat_name, texfile, color if not texfile else None)
+        mat = _get_or_create_material_fast(mat_name, effective_texfile, effective_color)
         f.material_index = _ensure_material_slot_cached(obj, mat, _slot_cache)
 
         try:
@@ -867,3 +1001,5 @@ def apply_materials_uvs(
                 mat["cgml3_uv_start"] = (float(u), float(v))
         except Exception:
             pass
+
+    return appearance_counters, appearance_warnings
