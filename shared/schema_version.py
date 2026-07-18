@@ -22,5 +22,11 @@ def is_citygml2(version: object) -> bool:
 
 
 def is_citygml2_0(version: object) -> bool:
-    """Return whether ``version`` is exactly the legacy CityGML 2.0 value."""
+    """Return whether ``version`` is exactly the legacy CityGML 2.0 value.
+
+    Unlike :func:`is_citygml3`/:func:`is_citygml2`, this is a strict ``==``
+    with no whitespace/``None`` normalization: it exists to preserve call
+    sites that historically did an exact dict-key or ``==`` comparison
+    against the literal ``"2.0"`` string, not a prefix check.
+    """
     return version == "2.0"
