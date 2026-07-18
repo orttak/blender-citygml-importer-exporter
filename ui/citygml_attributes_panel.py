@@ -19,6 +19,8 @@ import bpy
 from bpy.types import Panel, Operator, PropertyGroup
 from bpy.props import StringProperty, IntProperty, EnumProperty, BoolProperty
 
+from ..shared.lod_helpers import object_lod
+
 
 # ============================================================================
 # Helper Functions
@@ -58,12 +60,13 @@ def get_lod_level(obj):
     """Detect LOD level from object name or custom properties."""
     if obj is None:
         return None
-    
-    # Check _lod custom property (used by exporter)
-    lod = obj.get("_lod")
+
+    # Shared "lod"/"cgml3_lod" accessor (ticket 23) - the same key set every
+    # reader/writer/lod_helpers caller reads/writes, not the panel's own key.
+    lod = object_lod(obj)
     if lod is not None:
         return lod
-    
+
     # Fallback: parse from name (e.g., "Building_LOD2_123")
     name = obj.name.lower()
     for i in range(5):
@@ -177,7 +180,7 @@ class CGML3_OT_SetLOD(Operator):
             self.report({'WARNING'}, "No active object")
             return {'CANCELLED'}
         
-        obj["_lod"] = self.lod_level
+        obj["lod"] = self.lod_level
         self.report({'INFO'}, f"Set LOD{self.lod_level} for {obj.name}")
         return {'FINISHED'}
 

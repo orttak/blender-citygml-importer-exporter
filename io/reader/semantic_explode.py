@@ -41,6 +41,8 @@ copied alongside them.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+
 import bpy
 import bmesh
 
@@ -58,6 +60,18 @@ _SOURCE_ELEMENT_TEMPLATES = {
     "2.0": {"boundary": "bldg:boundedBy/bldg:{type}", "opening": "bldg:opening/bldg:{type}"},
     "3.0": {"boundary": "boundary/con:{type}", "opening": "con:fillingSurface/con:{type}"},
 }
+
+
+@dataclass
+class _SurfaceGroup:
+    """One explode group: every face sharing a surface's ``con_surface_id``
+    (or, lacking one, the fallback key built from its polygon id) - the
+    grouping unit ticket 06's docstring above describes."""
+
+    surface_type: str
+    gml_id: str
+    filling_parent: str
+    faces: list[int] = field(default_factory=list)
 
 
 def _object_name(surface_type: str, gml_id: str, fallback_key: str) -> str:
@@ -157,7 +171,7 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
 
     materials = mesh.materials
 
-    groups = {}  # key -> {surface_type, gml_id, filling_parent, faces: [poly_index,...]}
+    groups: dict[str, _SurfaceGroup] = {}
     for poly in mesh.polygons:
         mat_index = poly.material_index
         mat = materials[mat_index] if 0 <= mat_index < len(materials) else None
@@ -178,14 +192,13 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
         key = con_surface_id or f"{surface_type}::{mat.get('gml_polygon_id', poly.index)}"
         grp = groups.setdefault(
             key,
-            {
-                "surface_type": surface_type,
-                "gml_id": con_surface_id,
-                "filling_parent": filling_parent,
-                "faces": [],
-            },
+            _SurfaceGroup(
+                surface_type=surface_type,
+                gml_id=con_surface_id,
+                filling_parent=filling_parent,
+            ),
         )
-        grp["faces"].append(poly.index)
+        grp.faces.append(poly.index)
 
     if not groups:
         return False
@@ -200,12 +213,12 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
     opening_groups = []
     classified = set()
     for key, grp in groups.items():
-        if _is_opening(grp["surface_type"]):
+        if _is_opening(grp.surface_type):
             opening_groups.append((key, grp))
-            classified.update(grp["faces"])
-        elif _is_boundary_surface(grp["surface_type"]):
+            classified.update(grp.faces)
+        elif _is_boundary_surface(grp.surface_type):
             surface_groups.append((key, grp))
-            classified.update(grp["faces"])
+            classified.update(grp.faces)
         # else: unrecognized surface type - leave its faces on the Building
         # rather than guessing where they belong.
 
@@ -215,30 +228,30 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
     surface_objs_by_gml_id = {}
 
     for key, grp in surface_groups:
-        name = _object_name(grp["surface_type"], grp["gml_id"], key)
-        new_obj = _extract_face_subset(obj, grp["faces"], name)
-        new_obj["cgml3_feature"] = grp["surface_type"]
-        new_obj["gml_id"] = grp["gml_id"] or key
+        name = _object_name(grp.surface_type, grp.gml_id, key)
+        new_obj = _extract_face_subset(obj, grp.faces, name)
+        new_obj["cgml3_feature"] = grp.surface_type
+        new_obj["gml_id"] = grp.gml_id or key
         new_obj["cgml_schema_version"] = schema_version
-        new_obj["cgml_source_element"] = source_elements["boundary"].format(type=grp["surface_type"])
+        new_obj["cgml_source_element"] = source_elements["boundary"].format(type=grp.surface_type)
         collection.objects.link(new_obj)
         new_obj.parent = obj
-        if grp["gml_id"]:
-            surface_objs_by_gml_id[grp["gml_id"]] = new_obj
+        if grp.gml_id:
+            surface_objs_by_gml_id[grp.gml_id] = new_obj
 
     for key, grp in opening_groups:
-        name = _object_name(grp["surface_type"], grp["gml_id"], key)
-        new_obj = _extract_face_subset(obj, grp["faces"], name)
-        new_obj["cgml3_feature"] = grp["surface_type"]
-        new_obj["gml_id"] = grp["gml_id"] or key
+        name = _object_name(grp.surface_type, grp.gml_id, key)
+        new_obj = _extract_face_subset(obj, grp.faces, name)
+        new_obj["cgml3_feature"] = grp.surface_type
+        new_obj["gml_id"] = grp.gml_id or key
         new_obj["structure_part"] = "opening"
         new_obj["cgml_schema_version"] = schema_version
-        new_obj["cgml_source_element"] = source_elements["opening"].format(type=grp["surface_type"])
-        if grp["filling_parent"]:
-            new_obj["filling_parent_surface_id"] = grp["filling_parent"]
-            new_obj["opening_surface_id"] = grp["filling_parent"]
+        new_obj["cgml_source_element"] = source_elements["opening"].format(type=grp.surface_type)
+        if grp.filling_parent:
+            new_obj["filling_parent_surface_id"] = grp.filling_parent
+            new_obj["opening_surface_id"] = grp.filling_parent
         collection.objects.link(new_obj)
-        parent_obj = surface_objs_by_gml_id.get(grp["filling_parent"])
+        parent_obj = surface_objs_by_gml_id.get(grp.filling_parent)
         new_obj.parent = parent_obj if parent_obj is not None else obj
 
     # Geometry must live in exactly one place: remove the exploded faces

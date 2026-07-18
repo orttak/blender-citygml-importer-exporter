@@ -147,7 +147,14 @@ def _descendants(obj):
     return list(breadth_first_descendants(obj))
 
 
-def _object_lod(obj):
+def object_lod(obj):
+    """Return the LoD-level stamped on ``obj``, or None.
+
+    The single shared accessor for the object-level LoD concept (ticket 23):
+    every reader/writer/UI that wants "this object's LoD" without walking
+    materials should call this rather than reading its own copy of the
+    ``lod``/``cgml3_lod`` key pair.
+    """
     for key in ("lod", "cgml3_lod"):
         lod = read_lod_value(_safe_get(obj, key))
         if lod is not None:
@@ -170,7 +177,7 @@ def _infer_lod_from_materials(mesh_objects):
 
 def _effective_lod(target_objects, mesh_objects):
     for target in target_objects or []:
-        lod = _object_lod(target)
+        lod = object_lod(target)
         if lod is not None:
             return lod
     return _infer_lod_from_materials(mesh_objects)
@@ -213,7 +220,7 @@ def _top_level_mesh_objects(obj):
 def _all_lod_values_for_top_level(obj):
     values = []
     for candidate in _top_level_objects(obj):
-        lod = _object_lod(candidate)
+        lod = object_lod(candidate)
         if lod is not None:
             values.append(lod)
     for mesh_obj in _top_level_mesh_objects(obj):
