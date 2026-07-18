@@ -179,13 +179,15 @@ def run_railway(version, gml, out_dir):
           len(mixed_walls) >= 1,
           f"walls with window+door: {len(mixed_walls)} ({mixed_walls[:2]})")
 
-    # Row 7: Chimney as BuildingInstallation, resolved from name (real-world
-    # data - the fixture's two chimneys carry only gml:name, see the
-    # semantic-hierarchy investigation doc S1.2).
+    # Row 7: BuildingInstallation named "Chimney N" but with no class/
+    # function/usage (real-world data, see the semantic-hierarchy
+    # investigation doc S1.2). Under the strict subtype policy (appearance
+    # ticket 01) gml:name is never a classification input, so these stay
+    # generic BuildingInstallation rather than resolving to Chimney.
     installations = by_feature.get("BuildingInstallation", [])
-    chimneys = [o for o in installations if o.get("cgml_semantic_type") == "Chimney"]
+    chimneys = [o for o in installations if o.get("cgml_semantic_type") == "BuildingInstallation"]
     check(version, "07_chimney_as_installation",
-          len(chimneys) == 2 and all(c.get("cgml_subtype_origin") == "name" for c in chimneys),
+          len(chimneys) == 2 and all(c.get("cgml_subtype_origin") == "generic" for c in chimneys),
           f"chimneys={len(chimneys)} origins={[c.get('cgml_subtype_origin') for c in chimneys]}")
 
     # Row 12: opening interior ring - the fixture carries real interior
@@ -276,10 +278,14 @@ def run_installations(version, gml, out_dir):
           f"function_chimney type={function_chimney.get('cgml_semantic_type') if function_chimney else None} "
           f"origin={function_chimney.get('cgml_subtype_origin') if function_chimney else None}")
 
+    # A gml:name of "Balcony 1" with no class/function/usage. Under the
+    # strict subtype policy (appearance ticket 01) gml:name is never a
+    # classification input, so this stays generic BuildingInstallation
+    # rather than resolving to Balcony.
     check(version, "06_balcony_as_installation",
           name_balcony is not None
-          and name_balcony.get("cgml_semantic_type") == "Balcony"
-          and name_balcony.get("cgml_subtype_origin") == "name",
+          and name_balcony.get("cgml_semantic_type") == "BuildingInstallation"
+          and name_balcony.get("cgml_subtype_origin") == "generic",
           f"name_balcony type={name_balcony.get('cgml_semantic_type') if name_balcony else None} "
           f"origin={name_balcony.get('cgml_subtype_origin') if name_balcony else None}")
 

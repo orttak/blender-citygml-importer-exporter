@@ -161,11 +161,16 @@ def main():
     check(building.type == 'MESH' and len(building.data.polygons) == 0,
           "Building's own mesh is emptied once its faces move to child objects")
 
-    chimneys = by_feature.get("BuildingInstallation", [])
-    check(len(chimneys) == 2 and all(c.parent is building for c in chimneys),
-          "both Chimneys still parent directly to the Building")
-    check(all(c.get("cgml_semantic_type") == "Chimney" for c in chimneys),
-          "Chimneys carry cgml_semantic_type=Chimney from the ticket 02/04 resolver")
+    installations = by_feature.get("BuildingInstallation", [])
+    check(len(installations) == 2 and all(c.parent is building for c in installations),
+          "both installations still parent directly to the Building")
+    # The fixture's two installations ("Chimney 1"/"Chimney 2") carry only
+    # gml:name, no class/function/usage. Under the strict subtype policy
+    # (appearance ticket 01) gml:name is never a classification input, so
+    # they resolve to generic BuildingInstallation, not Chimney.
+    check(all(c.get("cgml_semantic_type") == "BuildingInstallation"
+              and c.get("cgml_subtype_origin") == "generic" for c in installations),
+          "name-only installations resolve to generic BuildingInstallation (strict policy, appearance ticket 01)")
 
     # --- 3) flag off: streaming is unchanged (still 3 objects, flat Building) ---
     print("\n[test] === CHECK: streaming flag off stays flat ===")

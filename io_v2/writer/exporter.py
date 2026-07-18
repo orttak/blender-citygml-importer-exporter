@@ -2768,10 +2768,12 @@ def export_blender_to_citygml3(
         # gml:name for BuildingInstallation/IntBuildingInstallation - this
         # standard mesh-object path otherwise never writes it (unlike the
         # curve/MultiPoint-only branches elsewhere in this file, which already
-        # do). Needed for ticket 04's round-trip: the resolver's name rung
-        # (shared/semantic_types.py) depends on gml:name surviving export,
-        # or a Balcony/Chimney identified only by name loses its identity on
-        # the next import.
+        # do). Ticket 04's round-trip preserves it as object data. Note: the
+        # resolver (shared/semantic_types.py) no longer uses gml:name for
+        # classification (appearance ticket 01, strict policy) - a Balcony/
+        # Chimney identified only by name resolves to generic
+        # BuildingInstallation on the next import, not back to its original
+        # subtype.
         if _obj_feat in ("BuildingInstallation", "IntBuildingInstallation") and obj.name and obj.name != feat_id:
             SubElement(feature, Q("gml", "name")).text = obj.name
 

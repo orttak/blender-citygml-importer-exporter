@@ -9,13 +9,22 @@ Door, Balcony, Chimney, generic BuildingInstallation, or Unknown, and which
 rung of the priority chain decided it. Pure Python (no bpy, no XML), shared
 by both CityGML 2 and CityGML 3 readers so the priority chain lives in one
 place.
+
+Strict subtype policy (appearance ticket 01): a Balcony/Chimney verdict can
+only come from explicit feature type, then class, then function, then
+usage, then a recognized local installation codelist entry, in that order.
+``gml:name`` and generic attributes are accepted as parameters (callers
+already pass them, and the importer keeps storing them as object data) but
+are never consulted for classification - no fallback rung reads them. This
+also means there is no mechanism here that lets an unrecognized ADE element
+influence the verdict; the resolver simply has no input path for one.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from typing import Iterable, Mapping
+from typing import Mapping
 
 
 CANONICAL_TYPES = (
@@ -29,7 +38,6 @@ CANONICAL_TYPES = (
 
 _UNKNOWN = "Unknown"
 _GENERIC_INSTALLATION = "BuildingInstallation"
-_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 
 _FEATURE_TYPE_MATCHES = {
     "window": "Window",
@@ -40,18 +48,6 @@ _FEATURE_TYPE_MATCHES = {
     "balconysurface": "Balcony",
     "chimney": "Chimney",
     "chimneysurface": "Chimney",
-}
-
-_ATTRIBUTE_MATCHES = {
-    "balcony": "Balcony",
-    "loggia": "Balcony",
-    "chimney": "Chimney",
-    "flue": "Chimney",
-    "window": "Window",
-    "windowsurface": "Window",
-    "door": "Door",
-    "doorsurface": "Door",
-    "buildinginstallation": "BuildingInstallation",
 }
 
 # BuildingInstallation's class/function/usage elements are gml:CodeType (a
@@ -95,6 +91,33 @@ CANONICAL_TYPE_INSTALLATION_CODE = {
     "Chimney": "5030",
 }
 
+# class/function/usage free-text matching. Out-of-scope-for-ticket-appearance-01
+# entries (window/door/buildinginstallation synonyms) are pre-existing,
+# unrelated to the Balcony/Chimney subtype resolver this ticket tightens, and
+# are left as they were. The Balcony/Chimney/Loggia entries, however, are the
+# ticket's actual scope: they are restricted to exactly the local installation
+# codelist's description text (INSTALLATION_CLASS_CODES below) - no additional
+# synonyms like the old "flue" - so that class/function/usage matching for
+# Balcony/Chimney recognizes only a real codelist entry, never a loose synonym.
+_ATTRIBUTE_MATCHES = {
+    "balcony": "Balcony",
+    "loggia": "Balcony",
+    "chimney": "Chimney",
+    "window": "Window",
+    "windowsurface": "Window",
+    "door": "Door",
+    "doorsurface": "Door",
+    "buildinginstallation": "BuildingInstallation",
+}
+
+# Balcony/Chimney matching (ticket appearance-01: strict policy) recognizes
+# only the local installation codelist above - both its numeric code ("5010")
+# and its description text ("Balcony", case/punctuation-insensitive). Of the
+# seven codelist entries, only the ones that name a canonical Balcony/Chimney
+# subtype resolve here; Dormer/Outside stairs/Antenna/Other building
+# installation are recognized codelist entries but have no canonical-type
+# mapping, so a class/function/usage value of e.g. "5070" correctly falls
+# through to the generic BuildingInstallation rung rather than resolving.
 _CODE_MATCHES = {
     code: _ATTRIBUTE_MATCHES[description.lower()]
     for code, description in INSTALLATION_CLASS_CODES.items()
@@ -122,24 +145,27 @@ def resolve_semantic_type(
 
     The resolver accepts already-extracted strings and stays independent from
     Blender and XML libraries so both schema readers can share it.
+
+    ``generic_attributes`` and ``name`` are accepted for call-site convenience
+    (callers already have a ``gml:name`` and generic attributes in hand from
+    parsing) but are intentionally never consulted here - the strict policy
+    (appearance ticket 01) only lets feature type, then class, then function,
+    then usage, then a recognized local installation codelist entry decide a
+    Balcony/Chimney verdict. Neither parameter, nor any unrecognized ADE
+    element, can influence the result.
     """
 
     source_feature_type = str(source_feature_type or "")
     checks = (
-        ("feature_type", (source_feature_type,)),
-        ("class", (class_value,)),
-        ("function", (function_value,)),
-        ("usage", (usage_value,)),
-        ("generic_attribute", _generic_attribute_values(generic_attributes or {})),
+        ("feature_type", source_feature_type),
+        ("class", class_value),
+        ("function", function_value),
+        ("usage", usage_value),
     )
-    for origin, values in checks:
-        resolved = _resolve_values(values, feature_type=(origin == "feature_type"))
+    for origin, value in checks:
+        resolved = _resolve_value(value, feature_type=(origin == "feature_type"))
         if resolved:
             return SemanticTypeVerdict(resolved, origin, source_feature_type)
-
-    resolved_from_name = _resolve_name(name)
-    if resolved_from_name:
-        return SemanticTypeVerdict(resolved_from_name, "name", source_feature_type)
 
     if _is_installation_feature(source_feature_type):
         return SemanticTypeVerdict(_GENERIC_INSTALLATION, "generic", source_feature_type)
@@ -147,36 +173,15 @@ def resolve_semantic_type(
     return SemanticTypeVerdict(_UNKNOWN, "unknown", source_feature_type)
 
 
-def _generic_attribute_values(attributes: Mapping[str, object]) -> Iterable[str]:
-    for key, value in attributes.items():
-        yield str(key)
-        if isinstance(value, (list, tuple, set)):
-            for item in value:
-                yield str(item)
-        else:
-            yield str(value)
-
-
-def _resolve_values(values: Iterable[object], *, feature_type: bool = False) -> str:
-    table = _FEATURE_TYPE_MATCHES if feature_type else _ATTRIBUTE_MATCHES
-    for value in values:
-        normalized = _normalize(value)
-        if not normalized:
-            continue
-        if normalized in table:
-            return table[normalized]
-        if not feature_type and normalized in _CODE_MATCHES:
-            return _CODE_MATCHES[normalized]
-    return ""
-
-
-def _resolve_name(value: object) -> str:
-    tokens = {_normalize(token) for token in _TOKEN_RE.findall(str(value or ""))}
-    tokens.discard("")
-    for token in tokens:
-        if token in _ATTRIBUTE_MATCHES:
-            return _ATTRIBUTE_MATCHES[token]
-    return ""
+def _resolve_value(value: object, *, feature_type: bool = False) -> str:
+    normalized = _normalize(value)
+    if not normalized:
+        return ""
+    if feature_type:
+        return _FEATURE_TYPE_MATCHES.get(normalized, "")
+    if normalized in _ATTRIBUTE_MATCHES:
+        return _ATTRIBUTE_MATCHES[normalized]
+    return _CODE_MATCHES.get(normalized, "")
 
 
 def _is_installation_feature(value: object) -> bool:

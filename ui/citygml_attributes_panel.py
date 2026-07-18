@@ -50,7 +50,7 @@ def get_gml_id(obj):
 
 def get_semantic_type(obj):
     """Get the resolved canonical semantic subtype and deciding rung (ticket 04,
-    shared/semantic_types.py) from object, e.g. ("Chimney", "name")."""
+    shared/semantic_types.py) from object, e.g. ("Chimney", "function")."""
     if obj is None:
         return None, None
     return obj.get("cgml_semantic_type"), obj.get("cgml_subtype_origin")

@@ -37,6 +37,18 @@ def test_priority_chain_keeps_lower_rungs_from_overriding_higher_rungs():
     assert verdict.origin == "function"
 
 
+def test_feature_type_beats_conflicting_class_function_usage():
+    verdict = resolve(
+        source_feature_type="bldg:BalconySurface",
+        class_value="5030",
+        function_value="door",
+        usage_value="window",
+    )
+
+    assert verdict.canonical_type == "Balcony"
+    assert verdict.origin == "feature_type"
+
+
 def test_class_beats_conflicting_function_usage_generic_attribute_and_name():
     verdict = resolve(
         class_value="balcony",
@@ -50,35 +62,59 @@ def test_class_beats_conflicting_function_usage_generic_attribute_and_name():
     assert verdict.origin == "class"
 
 
-def test_usage_and_typed_generic_attributes_are_separate_rungs():
+def test_usage_and_codelist_codes_are_separate_rungs():
     assert resolve(usage_value="door").canonical_type == "Door"
 
-    verdict = resolve(generic_attributes={"detailType": "Balcony"})
-
+    verdict = resolve(usage_value="5010")
     assert verdict.canonical_type == "Balcony"
-    assert verdict.origin == "generic_attribute"
+    assert verdict.origin == "usage"
 
 
-def test_tokenized_name_exact_match_accepts_numbered_feature_names():
-    assert resolve(name="Chimney 2").canonical_type == "Chimney"
-    assert resolve(name="Balcony_01").canonical_type == "Balcony"
+def test_class_function_usage_reject_non_codelist_balcony_chimney_synonyms():
+    # "flue" used to be an extra Chimney synonym beyond the local installation
+    # codelist (INSTALLATION_CLASS_CODES only spells out "Chimney" itself).
+    # Under the strict policy it is not a recognized codelist entry, so it
+    # must not resolve at any of the class/function/usage rungs.
+    assert resolve(class_value="flue").canonical_type == "Unknown"
+    assert resolve(function_value="flue").canonical_type == "Unknown"
+    assert resolve(usage_value="flue").canonical_type == "Unknown"
 
 
-def test_tokenized_name_exact_match_rejects_substrings():
-    verdict = resolve(name="Chimneysweep Doorway")
+def test_name_never_influences_the_verdict():
+    # Strict policy (appearance ticket 01): gml:name is preserved as object
+    # data by the importer but is never a classification input. A literal
+    # "Balcony"/"Chimney" name with no other evidence stays generic
+    # BuildingInstallation - it must not fabricate a Balcony/Chimney verdict.
+    balcony_name = resolve(source_feature_type="bldg:BuildingInstallation", name="Balcony")
+    chimney_name = resolve(source_feature_type="bldg:BuildingInstallation", name="Chimney")
 
+    assert balcony_name.canonical_type == "BuildingInstallation"
+    assert balcony_name.origin == "generic"
+    assert chimney_name.canonical_type == "BuildingInstallation"
+    assert chimney_name.origin == "generic"
+
+    # With no feature type either, a name-only installation falls all the way
+    # to Unknown - not Door, even though "door" used to be a separate exact
+    # token match under the old tokenized-name rung.
+    verdict = resolve(name="Chimneysweep Door")
     assert verdict.canonical_type == "Unknown"
     assert verdict.origin == "unknown"
 
 
-def test_tokenized_name_matches_an_unrelated_exact_token_not_the_substring():
-    # The ticket's own near-miss example: "chimneysweep" must not substring-match
-    # "chimney". It resolves to Door here because "door" is itself a separate,
-    # exact token in the name - tokenized matching, not "no match at all".
-    verdict = resolve(name="Chimneysweep Door")
+def test_generic_attributes_never_influence_the_verdict():
+    # A generic attribute containing a plausible subtype string - or an
+    # unrecognized ADE-style element flattened into generic attributes - must
+    # not affect the verdict even though it looks like a match.
+    verdict = resolve(
+        source_feature_type="bldg:BuildingInstallation",
+        generic_attributes={
+            "detailType": "Balcony",
+            "myade:balconyType": "Balcony",
+        },
+    )
 
-    assert verdict.canonical_type == "Door"
-    assert verdict.canonical_type != "Chimney"
+    assert verdict.canonical_type == "BuildingInstallation"
+    assert verdict.origin == "generic"
 
 
 def test_generic_building_installation_fallback_is_distinct_from_unknown():

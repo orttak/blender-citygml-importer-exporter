@@ -3677,10 +3677,12 @@ def export_blender_to_citygml3(
                 _n_el.text = _hp_name
         elif (ns_key, local_name) == ("bldg", "BuildingInstallation") and obj.name and obj.name != feat_id:
             # Ticket 04: the standard mesh path has no gml:name in general (see
-            # comment above), but BuildingInstallation needs it - the
-            # resolver's name rung (shared/semantic_types.py) depends on
-            # gml:name surviving export, or a Balcony/Chimney identified only
-            # by name loses its identity on the next import.
+            # comment above), but BuildingInstallation needs it preserved as
+            # object data on round-trip. Note: the resolver (shared/
+            # semantic_types.py) no longer uses gml:name for classification
+            # (appearance ticket 01, strict policy) - a Balcony/Chimney
+            # identified only by name resolves to generic BuildingInstallation
+            # on the next import, not back to its original subtype.
             SubElement(feature, Q("gml", "name")).text = obj.name
 
         # Spezielle Behandlung für ReliefFeature (Container für reliefComponent)
