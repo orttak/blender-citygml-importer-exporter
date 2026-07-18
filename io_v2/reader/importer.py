@@ -47,6 +47,11 @@ from ...shared.feature_parser import parse_all_feature_type_attributes
 from ...shared.attribute_utils import parse_generic_attributes_common
 from ...shared.materials_common import normalize_crs_to_epsg, extract_vertical_epsg
 from ...shared.semantic_types import resolve_semantic_type
+from ...shared.semantic_appearance import (
+    AppearanceDiagnosticsCounters,
+    DeduplicatedWarnings,
+    new_unknown_subtype_summary,
+)
 from ...common.filter_utils import resolve_scene_bbox_filter
 
 import re
@@ -1070,85 +1075,14 @@ def _feature_has_implicit_geometry(feat_el) -> bool:
     return False
 
 
-# Ticket 04: distinct fallback colors for the CGML_<Type> materials applied
-# only when an installation has no source appearance at all.
-_SEMANTIC_FALLBACK_MATERIAL_COLORS = {
-    "Chimney": (0.35, 0.22, 0.18, 1.0),  # brick red-brown
-    "Balcony": (0.55, 0.55, 0.6, 1.0),   # neutral grey
-}
-
-
-_DEFAULT_MATERIAL_RGB = (0.8, 0.8, 0.8)
-
-
-def _installation_has_source_appearance(obj) -> bool:
-    """True if any face material carries a real texture or explicit source
-    color, per get_or_create_material_by_name (io_v2/reader/materials.py).
-    Cannot use Material.use_nodes as the signal - Blender defaults new
-    materials to use_nodes=True regardless, so its "no appearance" fast path
-    (mat.diffuse_color = default grey, nothing else) is not distinguishable
-    that way. x3d_diffuseColor_r is set when a source color was parsed; an
-    assigned Image Texture node only exists when a texfile was. The BSDF
-    Base Color check is a second, independent signal for the same "explicit
-    color" case - defense in depth, and it is the only signal available in
-    io/reader/materials.py's version of this function (CityGML 3), which
-    never sets the x3d_diffuseColor_r marker property."""
-    try:
-        for m in obj.data.materials:
-            if not m:
-                continue
-            if "x3d_diffuseColor_r" in m.keys():
-                return True
-            if m.use_nodes and m.node_tree:
-                for node in m.node_tree.nodes:
-                    if node.type == "TEX_IMAGE" and getattr(node, "image", None) is not None:
-                        return True
-                    if node.type == "BSDF_PRINCIPLED":
-                        try:
-                            r, g, b, _a = node.inputs["Base Color"].default_value
-                        except Exception:
-                            continue
-                        if any(
-                            abs(v - default) > 1e-4
-                            for v, default in zip((r, g, b), _DEFAULT_MATERIAL_RGB)
-                        ):
-                            return True
-        return False
-    except Exception:
-        return False
-
-
-def _apply_semantic_fallback_material(obj, canonical_type: str) -> None:
-    """CGML_Chimney / CGML_Balcony fallback material - only where the source
-    gave this installation no appearance of its own (ticket 04)."""
-    color = _SEMANTIC_FALLBACK_MATERIAL_COLORS.get(canonical_type)
-    if color is None or _installation_has_source_appearance(obj):
-        return
-
-    # Preserve the surface-semantic custom properties the exporter depends on
-    # (_apply_surface_semantics, io_v2/reader/materials.py). Proven: dropping
-    # SurfaceTyp/surface_type/Typ makes the exporter fall back to a generic
-    # surface classification, turning each installation's faces into brand
-    # new WallSurface features instead of staying BuildingInstallation faces.
-    existing = next((m for m in obj.data.materials if m), None)
-    surface_props = {}
-    if existing is not None:
-        for key in ("SurfaceTyp", "surface_type", "Typ"):
-            if key in existing.keys():
-                surface_props[key] = existing[key]
-
-    mat_name = f"CGML_{canonical_type}"
-    mat = bpy.data.materials.get(mat_name)
-    if mat is None:
-        mat = bpy.data.materials.new(name=mat_name)
-        mat.diffuse_color = color
-    for key, value in surface_props.items():
-        mat[key] = value
-
-    obj.data.materials.clear()
-    obj.data.materials.append(mat)
-    for poly in obj.data.polygons:
-        poly.material_index = 0
+# Appearance ticket 06 / ADR 0002: the whole-object CGML_Chimney/CGML_Balcony
+# fallback mechanism that used to live here (_apply_semantic_fallback_material,
+# _SEMANTIC_FALLBACK_MATERIAL_COLORS, _installation_has_source_appearance) is
+# retired, mirroring the CityGML 3 deletion ticket 04 already made in
+# io/reader/importer.py. It only covered Balcony/Chimney, only set
+# diffuse_color, cleared and rebuilt materials at whole-object granularity,
+# and used colors that didn't match the fixed palette - all superseded by
+# apply_materials_uvs' polygon-level resolver wiring below.
 
 
 def import_citygml2_into_blender(
@@ -1161,7 +1095,16 @@ def import_citygml2_into_blender(
     import time
     import sys
     start_time = time.time()
-    
+
+    # Appearance ticket 06: aggregated source-appearance/semantic-fallback
+    # diagnostics (shared/semantic_appearance.py) across every apply_materials_uvs()
+    # call in this import, plus deduplicated warning summaries for the completion
+    # report. Mirrors io/reader/importer.py's ticket 04/05 totals so the CityGML 2
+    # and 3 non-streaming reports can't drift apart in what they report.
+    appearance_diag_totals = AppearanceDiagnosticsCounters()
+    appearance_diag_warnings = DeduplicatedWarnings()
+    appearance_unknown_subtype_summary = new_unknown_subtype_summary()
+
     def print_console_progress(phase: str, current: int = 0, total: int = 0, percentage: float = 0):
         """Print progress bar to PowerShell console."""
         bar_length = 40
@@ -1170,18 +1113,18 @@ def import_citygml2_into_blender(
             percentage = 100 * current / total
         else:
             filled = int(bar_length * percentage / 100)
-        
+
         bar = '█' * filled + '░' * (bar_length - filled)
         if total > 0:
             info = f"{current}/{total}"
         else:
             info = ""
-        
+
         # Pad with spaces to clear previous longer messages (80 chars total line length)
         line = f'\r[{bar}] {percentage:5.1f}% | {phase} {info}'
         sys.stdout.write(line + ' ' * max(0, 100 - len(line)))
         sys.stdout.flush()
-    
+
     # Clear geometry cache from previous imports
     global GEOMETRY_CACHE, TEMPLATE_ID_BY_FP
     GEOMETRY_CACHE.clear()
@@ -1950,7 +1893,15 @@ def import_citygml2_into_blender(
                         except Exception:
                             pass
                         
-                        apply_materials_uvs(
+                        # Appearance ticket 06: this hierarchical Room/Storey/
+                        # Installation explode path never resolves a Balcony/
+                        # Chimney subtype for its interior IntBuildingInstallation
+                        # objects (out of scope here, same as the standalone
+                        # BuildingInstallation path historically did before this
+                        # ticket) - installation_semantic_type stays None, so
+                        # these fall back to the palette's generic
+                        # BuildingInstallation color, same as before this ticket.
+                        _hier_counters, _hier_warnings = apply_materials_uvs(
                             mesh_obj,
                             mesh_obj.data,
                             obj_surf_labels,
@@ -1964,7 +1915,11 @@ def import_citygml2_into_blender(
                             hier_data.get("surface_ids", {}),
                             hier_data.get("multisurface_ids", {}),
                             hier_data.get("compositesurface_ids", {}),
+                            import_appearance_enabled=bool(import_appearance),
                         )
+                        appearance_diag_totals.merge(_hier_counters)
+                        for _hier_warning in _hier_warnings:
+                            appearance_diag_warnings.add(_hier_warning)
                     except Exception as e:
                         import sys
                         print(f"[WARNING] Material application failed for {mesh_obj.name}: {e}", file=sys.stderr)
@@ -2274,6 +2229,44 @@ def import_citygml2_into_blender(
             except Exception:
                 pass
 
+        # Appearance ticket 06: resolve this BuildingInstallation/
+        # IntBuildingInstallation's Balcony/Chimney/generic subtype once, up
+        # front - before apply_materials_uvs runs and regardless of
+        # is_mesh_instance - so per-polygon fallback coloring below already
+        # uses the correct palette entry instead of the generic
+        # BuildingInstallation one, AND so the separate resolution further
+        # down this function (which sets obj["cgml_semantic_type"] etc.) can
+        # reuse this same verdict instead of calling resolve_semantic_type()
+        # a second time for the same feature. Read directly from `feat` here
+        # (mirrors io/reader/importer.py's ticket 04 wiring): the
+        # obj["bldg:*"] custom properties that later block used to read are
+        # not written until after apply_materials_uvs runs today.
+        _installation_verdict = None
+        _installation_unknown_subtype = False
+        if feat_ln in ("BuildingInstallation", "IntBuildingInstallation"):
+            try:
+                _inst_class = feat.findtext(".//bldg:class", namespaces=NS) or ""
+                _inst_function = feat.findtext(".//bldg:function", namespaces=NS) or ""
+                _inst_usage = feat.findtext(".//bldg:usage", namespaces=NS) or ""
+                _inst_name = feat.findtext(".//gml:name", namespaces=NS) or ""
+                _installation_verdict = resolve_semantic_type(
+                    source_feature_type=feat_ln,
+                    class_value=_inst_class,
+                    function_value=_inst_function,
+                    usage_value=_inst_usage,
+                    name=_inst_name,
+                )
+                _installation_unknown_subtype = (
+                    _installation_verdict.origin == "generic"
+                    and bool((_inst_class or _inst_function or _inst_usage).strip())
+                )
+                if _installation_unknown_subtype:
+                    _unknown_value = (_inst_class or _inst_function or _inst_usage).strip()
+                    appearance_unknown_subtype_summary.add(_unknown_value)
+            except Exception:
+                _installation_verdict = None
+                _installation_unknown_subtype = False
+
         # UVs und Materialien zuweisen, solange Face-Reihenfolge noch 1:1 zu surf_labels passt
         # Skip UV/material assignment for mesh instances (already set on original)
         if not is_mesh_instance:
@@ -2293,7 +2286,8 @@ def import_citygml2_into_blender(
                 mesh["cgml3_uv_start_by_ring"] = uv_map
             except Exception:
                 pass
-            apply_materials_uvs(
+
+            _appearance_counters, _appearance_warnings = apply_materials_uvs(
                 obj,
                 mesh,
                 surf_labels,
@@ -2307,7 +2301,15 @@ def import_citygml2_into_blender(
                 surface_id_by_poly,
                 multisurface_id_by_poly,
                 compositesurface_id_by_poly,
+                installation_semantic_type=(
+                    _installation_verdict.canonical_type if _installation_verdict else None
+                ),
+                installation_unknown_subtype=_installation_unknown_subtype,
+                import_appearance_enabled=bool(import_appearance),
             )
+            appearance_diag_totals.merge(_appearance_counters)
+            for _warning in _appearance_warnings:
+                appearance_diag_warnings.add(_warning)
 
 
             # Danach darf validate/update die interne Reihenfolge ändern – die UVs hängen schon an den Loops
@@ -2490,16 +2492,12 @@ def import_citygml2_into_blender(
         # ticket 04. cgml3_feature above keeps its existing meaning (source feature
         # type); these are new, separate facts. Scoped to BuildingInstallation /
         # IntBuildingInstallation - Window/Door openings are a different code path.
-        if feat_ln in ("BuildingInstallation", "IntBuildingInstallation"):
+        # Appearance ticket 06: reuses `_installation_verdict` computed above
+        # (for apply_materials_uvs' palette lookup) instead of calling
+        # resolve_semantic_type() a second time for the same feature.
+        if feat_ln in ("BuildingInstallation", "IntBuildingInstallation") and _installation_verdict is not None:
             try:
-                inst_name = feat.findtext(".//gml:name", namespaces=NS) or ""
-                verdict = resolve_semantic_type(
-                    source_feature_type=feat_ln,
-                    class_value=obj.get("bldg:class", ""),
-                    function_value=obj.get("bldg:function", ""),
-                    usage_value=obj.get("bldg:usage", ""),
-                    name=inst_name,
-                )
+                verdict = _installation_verdict
                 obj["cgml_semantic_type"] = verdict.canonical_type
                 obj["cgml_subtype_origin"] = verdict.origin
                 obj["cgml_schema_version"] = "2.0"
@@ -2508,7 +2506,6 @@ def import_citygml2_into_blender(
                 )
                 obj["cgml_source_role"] = role
                 obj["cgml_source_element"] = source_element
-                _apply_semantic_fallback_material(obj, verdict.canonical_type)
             except Exception:
                 pass
 
@@ -3310,6 +3307,54 @@ def import_citygml2_into_blender(
     # Log import time
     elapsed_time = time.time() - start_time
     print(f"[CityGML Import] Completed in {elapsed_time:.2f} seconds ({elapsed_time/60:.1f} minutes)")
+
+    # Appearance ticket 06: aggregated source-appearance/semantic-fallback
+    # diagnostics (shared/semantic_appearance.py), shared by the non-streaming
+    # and streaming (ticket 07) completion reports so the two paths can't
+    # drift apart in what they report.
+    _finalize_appearance_diagnostics(
+        appearance_diag_totals, appearance_diag_warnings, appearance_unknown_subtype_summary,
+    )
+
+
+def _finalize_appearance_diagnostics(totals, warnings, subtype_summary, *, label="CityGML2"):
+    """Build the aggregated appearance-diagnostics report dict, store it on
+    ``_IMPORT_CONTEXT`` (so headless tests can assert on structured counts
+    without scraping stdout), and print the same completion-report summary.
+    Mirrors io/reader/importer.py's CityGML 3 equivalent (appearance tickets
+    04/05) so the two schema versions' reports can't drift apart in shape.
+    """
+    report = {
+        "source_textures_used": totals.source_textures_used,
+        "source_materials_used": totals.source_materials_used,
+        "semantic_fallback_used": totals.semantic_fallback_used,
+        "missing_invalid_appearance": totals.missing_invalid_appearance,
+        "unknown_installation_subtypes": totals.unknown_installation_subtypes,
+        "warnings": warnings.entries(),
+        "unknown_subtype_values": subtype_summary.entries(),
+        "unknown_subtype_overflow": subtype_summary.overflow_count(),
+    }
+    _IMPORT_CONTEXT["appearance_diagnostics"] = report
+    print(
+        f"[{label}][Appearance] source textures used: "
+        f"{totals.source_textures_used} | source materials used: "
+        f"{totals.source_materials_used} | semantic fallback: "
+        f"{totals.semantic_fallback_used} | missing/invalid: "
+        f"{totals.missing_invalid_appearance} | unknown installation subtypes: "
+        f"{totals.unknown_installation_subtypes}"
+    )
+    if warnings.distinct_count:
+        print(f"[{label}][Appearance] {warnings.distinct_count} distinct warning(s):")
+        for value, count in warnings.entries():
+            print(f"  - {value} (x{count})")
+    if subtype_summary.distinct_count:
+        print(f"[{label}][Appearance] unknown installation subtype value(s):")
+        for value, count in subtype_summary.entries():
+            print(f"  - {value!r} (x{count})")
+        overflow = subtype_summary.overflow_count()
+        if overflow:
+            print(f"  ... and {overflow} more distinct value(s)")
+    return report
 
 
 def _import_citygml2_streaming(
