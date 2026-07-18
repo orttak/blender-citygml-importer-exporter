@@ -3357,6 +3357,51 @@ def _finalize_appearance_diagnostics(totals, warnings, subtype_summary, *, label
     return report
 
 
+# Appearance ticket 07: role/source-element pair for each installation feature
+# type, keyed by the child element's own tag name (which already encodes the
+# role in CityGML 2 - see the non-streaming path's installation_role_by_id
+# construction from bldg:outerBuildingInstallation/bldg:interiorBuildingInstallation
+# above). No id-based lookup map is needed in the streaming path: feat_ln IS
+# the role-determining fact.
+_INSTALLATION_ROLE_BY_FEATURE_TYPE = {
+    "BuildingInstallation": ("outer", "bldg:outerBuildingInstallation"),
+    "IntBuildingInstallation": ("interior", "bldg:interiorBuildingInstallation"),
+}
+
+
+def _resolve_streaming_installation_verdict(feat_elem, feat_ln):
+    """Appearance ticket 07: resolve a BuildingInstallation/IntBuildingInstallation's
+    Balcony/Chimney/generic subtype directly from the streaming feature element,
+    before the object's bldg:* custom properties exist. Mirrors the non-streaming
+    v2 path's inline resolution (appearance ticket 06, io_v2/reader/importer.py
+    around ``_installation_verdict``) and io/reader/importer.py's CityGML 3
+    streaming equivalent, so all three call sites can't subtly diverge in
+    argument construction. Returns ``(verdict, unknown_subtype, unknown_value)``;
+    ``verdict`` is ``None`` (``unknown_subtype`` False, ``unknown_value`` "") for
+    a non-installation feature or on any parse failure.
+    """
+    if feat_ln not in ("BuildingInstallation", "IntBuildingInstallation"):
+        return None, False, ""
+    try:
+        inst_class = feat_elem.findtext(".//bldg:class", namespaces=NS) or ""
+        inst_function = feat_elem.findtext(".//bldg:function", namespaces=NS) or ""
+        inst_usage = feat_elem.findtext(".//bldg:usage", namespaces=NS) or ""
+        inst_name = feat_elem.findtext(".//gml:name", namespaces=NS) or ""
+        verdict = resolve_semantic_type(
+            source_feature_type=feat_ln,
+            class_value=inst_class,
+            function_value=inst_function,
+            usage_value=inst_usage,
+            name=inst_name,
+        )
+        evidence = (inst_class or inst_function or inst_usage).strip()
+        unknown_subtype = verdict.origin == "generic" and bool(evidence)
+        unknown_value = evidence if unknown_subtype else ""
+        return verdict, unknown_subtype, unknown_value
+    except Exception:
+        return None, False, ""
+
+
 def _import_citygml2_streaming(
     path: str,
     context,
@@ -3368,7 +3413,16 @@ def _import_citygml2_streaming(
     import time
     import sys
     start_time = time.time()
-    
+
+    # Appearance ticket 07: aggregated source-appearance/semantic-fallback
+    # diagnostics (shared/semantic_appearance.py) across every
+    # apply_materials_uvs() call in this streaming import, mirroring
+    # import_citygml2_into_blender's non-streaming totals (ticket 06) so the
+    # completion report can't drift apart between the two paths.
+    appearance_diag_totals = AppearanceDiagnosticsCounters()
+    appearance_diag_warnings = DeduplicatedWarnings()
+    appearance_unknown_subtype_summary = new_unknown_subtype_summary()
+
     def print_console_progress(phase: str, current: int = 0, total: int = 0, percentage: float = 0):
         """Print progress bar to PowerShell console."""
         bar_length = 40
@@ -3377,32 +3431,34 @@ def _import_citygml2_streaming(
             percentage = 100 * current / total
         else:
             filled = int(bar_length * percentage / 100)
-        
+
         bar = '█' * filled + '░' * (bar_length - filled)
         if total > 0:
             info = f"{current}/{total}"
         else:
             info = ""
-        
+
         # Pad with spaces to clear previous longer messages (80 chars total line length)
         line = f'\r[{bar}] {percentage:5.1f}% | {phase} {info}'
         sys.stdout.write(line + ' ' * max(0, 100 - len(line)))
         sys.stdout.flush()
-    
+
     """
     Streaming import for large CityGML 2.0 files using iterparse.
     Similar to CityGML 3.0 streaming but adapted for CityGML 2.0 structure.
 
     Known gap (ticket 10, docs/agent/semantic-hierarchy): this streaming path
-    does not run the ticket 02/04 subtype resolver
-    (``cgml_semantic_type``/``resolve_semantic_type``) and does not call
-    ``explode_building_into_semantic_objects`` for Building/BuildingPart -
-    both are wired only into the non-streaming ``import_citygml2_into_blender``
-    above. With ``use_semantic_objects`` on, a file large enough to cross
-    ``import_streaming_threshold_mb`` silently imports flat instead of
-    exploded. This mirrors the exact gap ticket 08 found and fixed for the
-    CityGML 3 streaming path - closing it for CityGML 2 is unstarted,
-    separate follow-up work, not part of ticket 10's scope.
+    does not call ``explode_building_into_semantic_objects`` for
+    Building/BuildingPart - that stays wired only into the non-streaming
+    ``import_citygml2_into_blender`` above. With ``use_semantic_objects`` on,
+    a file large enough to cross ``import_streaming_threshold_mb`` silently
+    imports flat instead of exploded. This mirrors the exact gap ticket 08
+    found and fixed for the CityGML 3 streaming path - closing it for
+    CityGML 2 is unstarted, separate follow-up work (appearance ticket 07's
+    problem statement explicitly scopes it out), not part of ticket 10's
+    scope either. The other half of the old gap - the ticket 02/04 subtype
+    resolver not running here at all - was closed by appearance ticket 07:
+    see ``_resolve_streaming_installation_verdict`` below.
     """
     from pathlib import Path
     
@@ -3833,7 +3889,21 @@ def _import_citygml2_streaming(
                         sub_coll.objects.link(obj)
                         id_to_obj[feat_id] = obj
                         feat_imported += 1
-                        
+
+                        # Appearance ticket 07: resolve this BuildingInstallation/
+                        # IntBuildingInstallation's Balcony/Chimney/generic subtype
+                        # up front - before apply_materials_uvs runs and regardless
+                        # of is_mesh_instance - mirroring the non-streaming v2 path
+                        # (ticket 06) so per-polygon fallback coloring below already
+                        # uses the correct palette entry, and so the property
+                        # assignment further down reuses this same verdict instead
+                        # of calling resolve_semantic_type() a second time.
+                        _installation_verdict, _installation_unknown_subtype, _installation_unknown_value = (
+                            _resolve_streaming_installation_verdict(feat_elem, feat_ln)
+                        )
+                        if _installation_unknown_subtype:
+                            appearance_unknown_subtype_summary.add(_installation_unknown_value)
+
                         # IMPORTANT: also run without textures, so that IDs / MultiSurface flags are set
                         # and export can correctly group.
                         if not is_mesh_instance:
@@ -3862,7 +3932,7 @@ def _import_citygml2_streaming(
                                         obj["app_id_multi"] = ";".join(sorted(app_ids))
                             except Exception:
                                 pass
-                            apply_materials_uvs(
+                            _appearance_counters, _appearance_warnings = apply_materials_uvs(
                                 obj,
                                 mesh_data,
                                 surf_labels,
@@ -3876,10 +3946,33 @@ def _import_citygml2_streaming(
                                 surface_id_by_poly,
                                 multisurface_id_by_poly,
                                 compositesurface_id_by_poly,
+                                installation_semantic_type=(
+                                    _installation_verdict.canonical_type if _installation_verdict else None
+                                ),
+                                installation_unknown_subtype=_installation_unknown_subtype,
+                                import_appearance_enabled=bool(import_appearance),
                             )
-                        
+                            appearance_diag_totals.merge(_appearance_counters)
+                            for _warning in _appearance_warnings:
+                                appearance_diag_warnings.add(_warning)
+
                         _store_common_attributes(obj, feat_elem)
-                    
+
+                        # Canonical semantic subtype (Balcony/Chimney/...) - additive,
+                        # matching the non-streaming v2 path (appearance ticket 06 /
+                        # semantic-hierarchy ticket 04). Set regardless of
+                        # is_mesh_instance: it describes this feature, not its mesh.
+                        if feat_ln in ("BuildingInstallation", "IntBuildingInstallation") and _installation_verdict is not None:
+                            try:
+                                role, source_element = _INSTALLATION_ROLE_BY_FEATURE_TYPE[feat_ln]
+                                obj["cgml_semantic_type"] = _installation_verdict.canonical_type
+                                obj["cgml_subtype_origin"] = _installation_verdict.origin
+                                obj["cgml_schema_version"] = "2.0"
+                                obj["cgml_source_role"] = role
+                                obj["cgml_source_element"] = source_element
+                            except Exception:
+                                pass
+
                     # Clear batch
                     feature_batch = []
         
@@ -3909,6 +4002,12 @@ def _import_citygml2_streaming(
                 if geom_hash:
                     mesh_data = geometry_cache.get(geom_hash)
                 
+                # Appearance ticket 07 bugfix: this used to be unconditionally
+                # overwritten to False right after this block, so a cache hit
+                # here was never recognized as a mesh instance - every object
+                # in this "remaining features" batch re-ran apply_materials_uvs
+                # (and, with this ticket's new counters, would have
+                # double-counted appearance diagnostics for shared meshes).
                 is_mesh_instance = mesh_data is not None
 
                 if mesh_data is None:
@@ -3916,13 +4015,11 @@ def _import_citygml2_streaming(
                     mesh_data = bpy.data.meshes.new(feat_id)
                     mesh_data.from_pydata(verts, [], faces)
                     mesh_data.update()
-                    
+
                     # Cache if significant size (using LRU cache)
                     if geom_hash and len(faces) > 5:
                         geometry_cache.put(geom_hash, mesh_data)
-                
-                is_mesh_instance = False
-                
+
                 obj = bpy.data.objects.new(feat_id, mesh_data)
                 obj["gml_id"] = feat_id
                 obj["feature_type"] = feat_ln
@@ -3930,15 +4027,30 @@ def _import_citygml2_streaming(
                 sub_coll.objects.link(obj)
                 id_to_obj[feat_id] = obj
                 feat_imported += 1
-                
+
+                # Appearance ticket 07: same up-front subtype resolution as the
+                # main batch loop above (see its comment) - kept in sync so the
+                # two loops can't diverge in argument construction.
+                _installation_verdict, _installation_unknown_subtype, _installation_unknown_value = (
+                    _resolve_streaming_installation_verdict(feat_elem, feat_ln)
+                )
+                if _installation_unknown_subtype:
+                    appearance_unknown_subtype_summary.add(_installation_unknown_value)
+
                 # IMPORTANT: also run without textures, so that IDs / MultiSurface flags are set
                 # and export can correctly group.
                 if not is_mesh_instance:
                     # Set polygon custom properties (exporter uses poly.get("gml_id") / poly.get("app_id"))
+                    # Appearance ticket 07 bugfix: this referenced the undefined
+                    # `mesh` (leftover from the non-streaming function's local
+                    # variable of the same name) instead of this loop's
+                    # `mesh_data`, so the try/except below silently swallowed a
+                    # NameError and poly gml_id/app_id were never set for any
+                    # object processed by this "remaining features" batch.
                     try:
-                        if surf_labels and len(mesh.polygons) == len(surf_labels):
+                        if surf_labels and len(mesh_data.polygons) == len(surf_labels):
                             app_ids = set()
-                            for poly, pid in zip(mesh.polygons, surf_labels):
+                            for poly, pid in zip(mesh_data.polygons, surf_labels):
                                 if not pid:
                                     continue
                                 poly["gml_id"] = str(pid)
@@ -3958,7 +4070,7 @@ def _import_citygml2_streaming(
                     except Exception:
                         pass
 
-                    apply_materials_uvs(
+                    _appearance_counters, _appearance_warnings = apply_materials_uvs(
                         obj,
                         mesh_data,
                         surf_labels,
@@ -3972,10 +4084,31 @@ def _import_citygml2_streaming(
                         surface_id_by_poly,
                         multisurface_id_by_poly,
                         compositesurface_id_by_poly,
+                        installation_semantic_type=(
+                            _installation_verdict.canonical_type if _installation_verdict else None
+                        ),
+                        installation_unknown_subtype=_installation_unknown_subtype,
+                        import_appearance_enabled=bool(import_appearance),
                     )
-                
+                    appearance_diag_totals.merge(_appearance_counters)
+                    for _warning in _appearance_warnings:
+                        appearance_diag_warnings.add(_warning)
+
                 _store_common_attributes(obj, feat_elem)
-                
+
+                # Canonical semantic subtype (Balcony/Chimney/...) - see the main
+                # batch loop's matching comment above.
+                if feat_ln in ("BuildingInstallation", "IntBuildingInstallation") and _installation_verdict is not None:
+                    try:
+                        role, source_element = _INSTALLATION_ROLE_BY_FEATURE_TYPE[feat_ln]
+                        obj["cgml_semantic_type"] = _installation_verdict.canonical_type
+                        obj["cgml_subtype_origin"] = _installation_verdict.origin
+                        obj["cgml_schema_version"] = "2.0"
+                        obj["cgml_source_role"] = role
+                        obj["cgml_source_element"] = source_element
+                    except Exception:
+                        pass
+
                 # Periodic memory monitoring and cleanup
                 if feat_imported % 100 == 0:
                     memory_monitor.update()
@@ -4098,7 +4231,15 @@ def _import_citygml2_streaming(
     # Final progress - NOW Blender is truly ready
     print_console_progress("Import completed", percentage=100)
     print()  # Newline
-    
+
+    # Appearance ticket 07: same aggregated diagnostics report as the
+    # non-streaming path (see _finalize_appearance_diagnostics). Distinct
+    # label so the printed report can be attributed to the streaming path.
+    _finalize_appearance_diagnostics(
+        appearance_diag_totals, appearance_diag_warnings, appearance_unknown_subtype_summary,
+        label="CityGML2 Streaming",
+    )
+
     # Log import time
     elapsed_time = time.time() - start_time
     print(f"[CityGML Streaming Import] Completed in {elapsed_time:.2f} seconds ({elapsed_time/60:.1f} minutes)")
