@@ -104,6 +104,13 @@ def test_opening_lod_for_citygml3_keeps_lod2():
     assert target_lod == 2
 
 
+def test_opening_lod_for_citygml2_keeps_the_citygml2_policy():
+    hierarchy = FakeObject("Hierarchy", structure_type="hierarchical", lod=4)
+    top_mesh = FakeObject("Building", obj_type="MESH", parent=hierarchy, lod=4)
+
+    assert lod_helpers.opening_lod_for_version(top_mesh, "2.0") == 3
+
+
 def test_citygml3_opening_lod_raises_lod1_to_lod2_only():
     wall_material = FakeMaterial(lod=1)
     opening_material = FakeMaterial(lod=2)

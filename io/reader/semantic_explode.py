@@ -45,6 +45,7 @@ import bpy
 import bmesh
 
 from ...shared.semantic_tree import _BOUNDARY_SURFACE_TYPES, _OPENING_FEATURE_TYPES
+from ...shared.schema_version import is_citygml2_0
 
 _MAX_NAME_LEN = 63  # Blender object/mesh datablock name limit
 
@@ -143,7 +144,13 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
     was nothing recognizable to split, e.g. an empty mesh or one whose
     materials carry no ``SurfaceTyp``.
     """
-    source_elements = _SOURCE_ELEMENT_TEMPLATES.get(schema_version, _SOURCE_ELEMENT_TEMPLATES["3.0"])
+    # Preserve the historical fallback: only known CityGML 2 input uses the
+    # v2 template; unrecognized versions continue to receive the v3 template.
+    source_elements = (
+        _SOURCE_ELEMENT_TEMPLATES["2.0"]
+        if is_citygml2_0(schema_version)
+        else _SOURCE_ELEMENT_TEMPLATES["3.0"]
+    )
     mesh = obj.data
     if mesh is None or not mesh.polygons:
         return False

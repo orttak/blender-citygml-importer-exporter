@@ -7,8 +7,10 @@ from __future__ import annotations
 
 try:
     from .object_helpers import breadth_first_descendants, safe_get as _safe_get
+    from .schema_version import is_citygml3
 except ImportError:  # Direct-file loading used by pure-Python unit tests.
     from shared.object_helpers import breadth_first_descendants, safe_get as _safe_get
+    from shared.schema_version import is_citygml3
 
 OPENING_SURFACE_TYPES = {"Window", "Door", "WindowSurface", "DoorSurface"}
 
@@ -181,8 +183,7 @@ def opening_lod_for_version(obj=None, citygml_version="2.0", citygml2_lod=3, cit
     CityGML 2 openings require LoD3 geometry. CityGML 3 openings should keep the
     current top-level feature LoD and only raise LoD0/1 data to LoD2.
     """
-    version = str(citygml_version or "").strip()
-    if version.startswith("3"):
+    if is_citygml3(citygml_version):
         root = _top_level_root(obj)
         values = _all_lod_values_for_top_level(root) if root is not None else []
         current_lod = max(values) if values else None

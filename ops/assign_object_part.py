@@ -26,6 +26,7 @@ from bpy.props import EnumProperty
 from bpy.types import Menu, Operator
 
 from ..shared.lod_helpers import iter_mesh_materials, material_surface_type, read_lod_value
+from ..shared.schema_version import is_citygml2, is_citygml2_0, is_citygml3
 
 
 # Backwards compatibility for old operator enum values.
@@ -640,10 +641,10 @@ def _assign_auto_boundary_surfaces(obj, lod: int | None) -> bool:
 def _detect_scene_citygml_version(context) -> str:
     """Best-effort CityGML version detection for dynamic assignment options."""
     try:
-        version = str(context.scene.get("cgml3_scan_version", "")).strip()
-        if version.startswith("2"):
+        version = context.scene.get("cgml3_scan_version", "")
+        if is_citygml2(version):
             return "2.0"
-        if version.startswith("3"):
+        if is_citygml3(version):
             return "3.0"
     except Exception:
         pass
@@ -663,9 +664,9 @@ def _detect_scene_citygml_version(context) -> str:
 def _get_assign_options_for_feature(feature_type: str, version: str):
     """Return assignable child feature specs for a parent feature."""
     local = _canonical_feature_type(feature_type)
-    option_map = _ASSIGN_OPTIONS_V2 if version == "2.0" else _ASSIGN_OPTIONS_V3
+    option_map = _ASSIGN_OPTIONS_V2 if is_citygml2_0(version) else _ASSIGN_OPTIONS_V3
     options = option_map.get(local)
-    if options is None and version == "2.0":
+    if options is None and is_citygml2_0(version):
         options = _ASSIGN_OPTIONS_V3.get(local)
     return options or ()
 
