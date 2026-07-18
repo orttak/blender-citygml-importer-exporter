@@ -1,5 +1,15 @@
 """Ticket 11: the CityGML 2 semantic-object export must validate against
-the CityGML 2.0 XSD schema."""
+the CityGML 2.0 XSD schema.
+
+NOTE (ticket 18): this script only drives the exporter's built-in
+`xsd_validate` toggle, which is NOT a real schema oracle — its "Structure
+Check" is an internal semantic-rule checker and its "XSD Validation" phase is
+broken for CityGML 2 (the vendored profile schema never declares
+core:CityModel). Asserting the export op returns FINISHED here proves the run
+completes, not that the output is schema-valid. Genuine `xmllint --schema`
+validation of this exact scenario now lives in
+`test_ticket18_xmllint_validation.py`; treat that as the authoritative XSD
+oracle for the CityGML 2 semantic export."""
 import os
 import sys
 
