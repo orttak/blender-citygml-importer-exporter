@@ -221,15 +221,28 @@ def _apply_surface_semantics(
         mat["BoundarySurfaceType"] = parent_surface_type
         mat["opening_surface_type"] = parent_surface_type
 
-def get_or_create_material_by_name(name: str, texfile: str | None, color=None):
-    # Konvertiere color zu RGBA
+def _normalize_rgba(color) -> tuple[float, float, float, float]:
+    """Convert an (r, g, b) color to an opaque RGBA tuple, falling back to
+    Blender's default grey on missing/invalid input."""
+
     if color:
         try:
-            rgba = (float(color[0]), float(color[1]), float(color[2]), 1.0)
+            return (float(color[0]), float(color[1]), float(color[2]), 1.0)
         except Exception:
-            rgba = (0.8, 0.8, 0.8, 1.0)
-    else:
-        rgba = (0.8, 0.8, 0.8, 1.0)
+            pass
+    return (0.8, 0.8, 0.8, 1.0)
+
+
+def _apply_diffuse_color_fallback(mat, rgba: tuple[float, float, float, float]) -> None:
+    """Set Material.diffuse_color so Solid shading matches Material Preview/
+    Rendered (appearance ticket 04) - the Principled BSDF Base Color alone
+    only affects the latter two."""
+
+    mat.diffuse_color = rgba
+
+
+def get_or_create_material_by_name(name: str, texfile: str | None, color=None):
+    rgba = _normalize_rgba(color)
 
     # WICHTIG: Beim Import sollen unterschiedliche Surfaces (WallSurface, RoofSurface, ...)
     # eigene Materialien erhalten, auch wenn Farbe/Textur identisch sind.
@@ -279,13 +292,10 @@ def get_or_create_material_by_name(name: str, texfile: str | None, color=None):
             bsdf.inputs["Base Color"].default_value = rgba
         except Exception:
             pass
-        # Also set diffuse_color so Solid shading matches Material Preview/
-        # Rendered (appearance ticket 04) - the BSDF alone only affects the
-        # latter two.
-        mat.diffuse_color = rgba
+        _apply_diffuse_color_fallback(mat, rgba)
     else:
         # Fast path: no texture, no custom color → lightweight material (no node tree)
-        mat.diffuse_color = rgba
+        _apply_diffuse_color_fallback(mat, rgba)
     return mat
 
 def ensure_material_slot(obj, mat):
@@ -334,14 +344,7 @@ def _get_or_create_material_fast(name, texfile, color):
             pass
         return mat
 
-    # Farbe normalisieren
-    if color:
-        try:
-            rgba = (float(color[0]), float(color[1]), float(color[2]), 1.0)
-        except Exception:
-            rgba = (0.8, 0.8, 0.8, 1.0)
-    else:
-        rgba = (0.8, 0.8, 0.8, 1.0)
+    rgba = _normalize_rgba(color)
 
     # Visueller Schlüssel: (Textur, Farbe)
     visual_key = (texfile or "", rgba)
@@ -378,11 +381,9 @@ def _get_or_create_material_fast(name, texfile, color):
             bsdf.inputs["Base Color"].default_value = rgba
         except Exception:
             pass
-    # Also set diffuse_color so Solid shading matches Material Preview/
-    # Rendered (appearance ticket 04) - the BSDF alone only affects the
-    # latter two. Harmless no-op for the texture branch (stays at rgba's
-    # (0.8, 0.8, 0.8) default there, same as before this ticket).
-    mat.diffuse_color = rgba
+    # Harmless no-op for the texture branch (stays at rgba's (0.8, 0.8, 0.8)
+    # default there, same as before this ticket).
+    _apply_diffuse_color_fallback(mat, rgba)
 
     # Als Template registrieren für spätere Materialien mit gleichen visuellen Eigenschaften
     _node_tree_template_cache[visual_key] = mat.name

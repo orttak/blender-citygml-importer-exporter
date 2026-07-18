@@ -2716,11 +2716,7 @@ def import_citygml3_into_blender(path: str, context, *, import_appearance: bool 
                 installation_unknown_subtype=_installation_unknown_subtype,
                 import_appearance_enabled=bool(import_appearance),
             )
-            appearance_diag_totals.source_textures_used += _appearance_counters.source_textures_used
-            appearance_diag_totals.source_materials_used += _appearance_counters.source_materials_used
-            appearance_diag_totals.semantic_fallback_used += _appearance_counters.semantic_fallback_used
-            appearance_diag_totals.missing_invalid_appearance += _appearance_counters.missing_invalid_appearance
-            appearance_diag_totals.unknown_installation_subtypes += _appearance_counters.unknown_installation_subtypes
+            appearance_diag_totals.merge(_appearance_counters)
             for _warning in _appearance_warnings:
                 appearance_diag_warnings.add(_warning)
 
@@ -3952,6 +3948,40 @@ def import_citygml3_into_blender(path: str, context, *, import_appearance: bool 
             print(f"  ... and {_overflow} more distinct value(s)")
 
 
+def _resolve_streaming_installation_verdict(feat_elem, feat_ln):
+    """Appearance ticket 04 follow-up: resolve a BuildingInstallation's
+    Balcony/Chimney/generic subtype directly from the streaming feature
+    element, before the object's bldg:* custom properties exist. Mirrors
+    ``import_citygml3_into_blender``'s equivalent inline resolution so
+    streaming's ``apply_materials_uvs`` calls get the correct palette entry
+    too, instead of always falling back to the generic BuildingInstallation
+    color. Returns ``(verdict, unknown_subtype)``; ``verdict`` is ``None``
+    (and ``unknown_subtype`` False) for a non-BuildingInstallation feature or
+    on any parse failure.
+    """
+    if feat_ln != "BuildingInstallation":
+        return None, False
+    try:
+        inst_class = feat_elem.findtext(".//bldg:class", namespaces=NS) or ""
+        inst_function = feat_elem.findtext(".//bldg:function", namespaces=NS) or ""
+        inst_usage = feat_elem.findtext(".//bldg:usage", namespaces=NS) or ""
+        inst_name = feat_elem.findtext(".//gml:name", namespaces=NS) or ""
+        verdict = resolve_semantic_type(
+            source_feature_type=feat_ln,
+            class_value=inst_class,
+            function_value=inst_function,
+            usage_value=inst_usage,
+            name=inst_name,
+        )
+        unknown_subtype = (
+            verdict.origin == "generic"
+            and bool((inst_class or inst_function or inst_usage).strip())
+        )
+        return verdict, unknown_subtype
+    except Exception:
+        return None, False
+
+
 def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance: bool = True):
     import time
     import sys
@@ -4091,15 +4121,8 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
             pass
 
         if feat_ln == "BuildingInstallation":
-            try:
-                inst_name = feat_elem.findtext(".//gml:name", namespaces=NS) or ""
-                verdict = resolve_semantic_type(
-                    source_feature_type=feat_ln,
-                    class_value=obj.get("bldg:class", ""),
-                    function_value=obj.get("bldg:function", ""),
-                    usage_value=obj.get("bldg:usage", ""),
-                    name=inst_name,
-                )
+            verdict, _ = _resolve_streaming_installation_verdict(feat_elem, feat_ln)
+            if verdict is not None:
                 obj["cgml_semantic_type"] = verdict.canonical_type
                 obj["cgml_subtype_origin"] = verdict.origin
                 obj["cgml_schema_version"] = "3.0"
@@ -4107,10 +4130,9 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                 obj["cgml_source_element"] = "bldg:buildingInstallation"
                 # Appearance ticket 04 (ADR 0002) deleted the old whole-object
                 # Balcony/Chimney fallback mechanism this used to call here.
-                # Streaming's own polygon-level resolver wiring is ticket 05 -
-                # this path currently applies no fallback color at all.
-            except Exception:
-                pass
+                # apply_materials_uvs() below now resolves this polygon-level
+                # via _resolve_streaming_installation_verdict(), called before
+                # apply_materials_uvs() runs (see both batch-processing loops).
 
         if feat_ln in ("Building", "BuildingPart") and use_semantic_objects and not is_mesh_instance:
             from .semantic_explode import explode_building_into_semantic_objects
@@ -4711,6 +4733,9 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                         # Apply appearance (materials and textures)
                         # IMPORTANT: Always apply materials, even without appearance data
                         # This creates materials based on surface type for all faces
+                        _installation_verdict_s, _installation_unknown_subtype_s = (
+                            _resolve_streaming_installation_verdict(feat_elem, feat_ln)
+                        )
                         apply_materials_uvs(
                             obj,
                             mesh_data,
@@ -4727,6 +4752,11 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                             compositesurface_id_by_poly=compositesurface_id_by_poly,
                             poly_also_in_solid=poly_also_in_solid,
                             filling_parent_surface_id_by_poly=filling_parent_surface_id_by_poly,
+                            installation_semantic_type=(
+                                _installation_verdict_s.canonical_type if _installation_verdict_s else None
+                            ),
+                            installation_unknown_subtype=_installation_unknown_subtype_s,
+                            import_appearance_enabled=bool(import_appearance),
                         )
 
                         # Store common attributes (on EMPTY for hierarchical buildings)
@@ -4844,6 +4874,9 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                 # Apply appearance (materials and textures)
                 # IMPORTANT: Always apply materials, even without appearance data
                 # This creates materials based on surface type for all faces
+                _installation_verdict_r, _installation_unknown_subtype_r = (
+                    _resolve_streaming_installation_verdict(feat_elem, feat_ln)
+                )
                 apply_materials_uvs(
                     obj,
                     mesh_data,
@@ -4860,6 +4893,11 @@ def _import_citygml3_streaming(path: str, context, wm=None, *, import_appearance
                     compositesurface_id_by_poly=compositesurface_id_by_poly,
                     poly_also_in_solid=poly_also_in_solid,
                     filling_parent_surface_id_by_poly=filling_parent_surface_id_by_poly,
+                    installation_semantic_type=(
+                        _installation_verdict_r.canonical_type if _installation_verdict_r else None
+                    ),
+                    installation_unknown_subtype=_installation_unknown_subtype_r,
+                    import_appearance_enabled=bool(import_appearance),
                 )
 
                 if _is_hier_bldg_r:

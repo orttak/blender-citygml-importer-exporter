@@ -5,10 +5,45 @@ from .namespaces import NS
 from .xml_utils import _norm_id
 from pathlib import Path
 
+
+def _parse_rgb_text(text):
+    """Parse an X3D color triplet ("r g b", each in [0,1]) into a clamped RGB tuple, or None."""
+
+    if not text or not text.strip():
+        return None
+    try:
+        parts = [float(x) for x in text.strip().split()]
+    except Exception:
+        return None
+    if len(parts) < 3:
+        return None
+    return tuple(max(0.0, min(1.0, v)) for v in parts[:3])
+
+
+def _parse_float_text(text):
+    """Parse a single X3D scalar field (e.g. transparency) into a float, or None."""
+
+    if not text or not text.strip():
+        return None
+    try:
+        return float(text.strip().split()[0])
+    except Exception:
+        return None
+
+
 def parse_x3d_materials(root):
     """
     Liest app:X3DMaterial aus dem Appearance-Modul und liefert ein Mapping
-    von Polygon-gml:id -> diffuseColor (R,G,B in [0,1]).
+    von Polygon-gml:id -> RGB-Anzeigefarbe (R,G,B in [0,1]).
+
+    Appearance ticket 02/04's material-validity policy treats an X3DMaterial
+    as a usable source material if *any* of diffuseColor, emissiveColor,
+    specularColor, or transparency parses - not diffuseColor alone. The
+    returned RGB prefers diffuseColor for display (it's what visually reads
+    as "surface color"), falling back to emissiveColor or specularColor when
+    diffuseColor is absent, and finally a neutral grey when only transparency
+    was usable (so the material is still recognized as valid without a
+    natural RGB to derive from).
 
     CityGML 3 erlaubt als target sowohl einzelne Polygone als auch
     aggregierte Geometrien (CompositeSurface/MultiSurface/Solid).
@@ -37,19 +72,30 @@ def parse_x3d_materials(root):
         if not isinstance(x3d.tag, str) or ln(x3d.tag) != "X3DMaterial":
             continue
 
-        # 1) diffuseColor lesen
-        diff = None
+        # 1) diffuse/emissive/specular/transparency lesen - jede davon macht
+        # dieses X3DMaterial zu einer nutzbaren Quellangabe (siehe Docstring).
+        diffuse_rgb = None
+        emissive_rgb = None
+        specular_rgb = None
+        transparency_value = None
         for c in x3d.iter():
-            if isinstance(c.tag, str) and ln(c.tag) == "diffuseColor" and c.text and c.text.strip():
-                diff = c.text.strip()
-                break
-        if not diff:
-            continue
+            if not isinstance(c.tag, str):
+                continue
+            tag = ln(c.tag)
+            if tag == "diffuseColor" and diffuse_rgb is None:
+                diffuse_rgb = _parse_rgb_text(c.text)
+            elif tag == "emissiveColor" and emissive_rgb is None:
+                emissive_rgb = _parse_rgb_text(c.text)
+            elif tag == "specularColor" and specular_rgb is None:
+                specular_rgb = _parse_rgb_text(c.text)
+            elif tag == "transparency" and transparency_value is None:
+                transparency_value = _parse_float_text(c.text)
 
-        try:
-            parts = [float(x) for x in diff.split()]
-            rgb = tuple(max(0.0, min(1.0, v)) for v in parts[:3]) if len(parts) >= 3 else (0.8, 0.8, 0.8)
-        except Exception:
+        rgb = diffuse_rgb or emissive_rgb or specular_rgb
+        has_usable_property = rgb is not None or transparency_value is not None
+        if not has_usable_property:
+            continue
+        if rgb is None:
             rgb = (0.8, 0.8, 0.8)
 
         # 2) alle Targets einsammeln (#id oder xlink:href)

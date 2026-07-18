@@ -87,9 +87,9 @@ class TextureDescriptor:
     """Normalized, already-resolved facts about a candidate source texture.
 
     ``target_resolves`` means the appearance target (surface/ring reference)
-    resolves to this polygon/ring - an XML appearance reference alone. The
-    other three fields are what promote that reference to an *effective*
-    source appearance (see CONTEXT.md).
+    resolves to this polygon/ring - source appearance alone, not yet
+    promoted. The other three fields are what promote that source appearance
+    to *effective appearance* (see CONTEXT.md).
     """
 
     target_resolves: bool
@@ -179,8 +179,8 @@ def resolve_appearance(context: PolygonAppearanceContext) -> AppearanceResolutio
     """Resolve one polygon's effective appearance per the shared precedence policy.
 
     ``valid source texture -> valid source material -> semantic fallback``.
-    An XML appearance reference alone (``target_resolves`` true but nothing
-    else) never counts as valid - it falls through like a missing one.
+    Source appearance alone (``target_resolves`` true but nothing else)
+    never counts as valid - it falls through like a missing one.
     Disabling ``import_appearance_enabled`` forces fallback regardless of
     what source appearance would otherwise have been valid.
     """
@@ -210,14 +210,14 @@ def resolve_appearance(context: PolygonAppearanceContext) -> AppearanceResolutio
             unknown_installation_subtype=context.unknown_installation_subtype,
         )
 
-    # A descriptor whose target never resolved to this polygon/ring is an XML
-    # appearance reference alone - the spec requires treating that as absent,
-    # not as a broken attempt at *this* polygon's appearance (ticket 02: "An
-    # XML appearance reference with no resolvable texture or material target
-    # is treated as absent, not valid"). Only a descriptor whose target does
-    # resolve here, but that still fails validity for some other reason
-    # (missing image, no UV, no parseable X3DMaterial property), counts as
-    # "invalid" - a genuine, warning-worthy appearance problem.
+    # A descriptor whose target never resolved to this polygon/ring never
+    # became source appearance for this polygon - the spec requires treating
+    # that as absent, not as a broken attempt at *this* polygon's appearance
+    # (ticket 02: "An XML appearance reference with no resolvable texture or
+    # material target is treated as absent, not valid"). Only a descriptor
+    # whose target does resolve here, but that still fails validity for some
+    # other reason (missing image, no UV, no parseable X3DMaterial property),
+    # counts as "invalid" - a genuine, warning-worthy appearance problem.
     targeted_this_polygon = (texture is not None and texture.target_resolves) or (
         material is not None and material.target_resolves
     )
@@ -256,9 +256,9 @@ class AppearanceDiagnosticsCounters:
     number of resolutions tallied - one per :attr:`AppearanceResolution.kind`.
     ``missing_invalid_appearance`` is a *subset* of ``semantic_fallback_used``,
     not a fourth mutually-exclusive bucket: it narrows down to the fallbacks
-    caused by a broken/unusable appearance reference that did target this
+    caused by broken/unusable source appearance that did target this
     polygon (``fallback_reason == "invalid"``), as opposed to fallbacks where
-    no appearance reference was present at all (``fallback_reason ==
+    no source appearance was present at all (``fallback_reason ==
     "absent"``) or appearance import was disabled (``fallback_reason ==
     "disabled"``). ``unknown_installation_subtypes`` is independent of all of
     the above - it counts polygons flagged via
@@ -286,6 +286,15 @@ class AppearanceDiagnosticsCounters:
 
         if resolution.unknown_installation_subtype:
             self.unknown_installation_subtypes += 1
+
+    def merge(self, other: "AppearanceDiagnosticsCounters") -> None:
+        """Add another counters instance's tallies into this one in place."""
+
+        self.source_textures_used += other.source_textures_used
+        self.source_materials_used += other.source_materials_used
+        self.semantic_fallback_used += other.semantic_fallback_used
+        self.missing_invalid_appearance += other.missing_invalid_appearance
+        self.unknown_installation_subtypes += other.unknown_installation_subtypes
 
 
 def tally_resolutions(resolutions: Iterable[AppearanceResolution]) -> AppearanceDiagnosticsCounters:

@@ -4,9 +4,9 @@ Appearance ticket 03 (`docs/agent/appearance/issues/03-appearance-fixtures.md`).
 scenario below exists as a paired `_CityGML2.gml` / `_CityGML3.gml` file in this
 directory. All are LoD3, follow the existing `SemanticHierarchy_*` naming
 convention, and validate against real `xmllint --schema` (CityGML 2 via
-`scripts/headless/xmllint_v2/`; CityGML 3 was validated ad hoc against the
-vendored `Schema/citygml_3` XSDs — no v3 harness is committed yet, ticket 18's
-harness only covers CityGML 2).
+`scripts/headless/xmllint_v2/`, ticket 18; CityGML 3 via
+`scripts/headless/xmllint_v3/`, run with
+`python3 scripts/headless/xmllint_v3/validate_appearance_fixtures.py`).
 
 Do not modify `SemanticHierarchy_Appearance_LoD3_CityGML{2,3}.gml` — pre-existing,
 relied on by other work (ticket 13's round-trip matrix).
