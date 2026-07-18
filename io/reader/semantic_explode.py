@@ -44,7 +44,7 @@ from __future__ import annotations
 import bpy
 import bmesh
 
-from ...shared.semantic_tree import _BOUNDARY_SURFACE_TYPES, _OPENING_FEATURE_TYPES
+from ...shared.semantic_tree import BOUNDARY_SURFACE_TYPES, OPENING_FEATURE_TYPES
 from ...shared.schema_version import is_citygml2_0
 
 _MAX_NAME_LEN = 63  # Blender object/mesh datablock name limit
@@ -191,10 +191,10 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
         return False
 
     def _is_opening(surface_type: str) -> bool:
-        return surface_type.lower() in _OPENING_FEATURE_TYPES
+        return surface_type.lower() in OPENING_FEATURE_TYPES
 
     def _is_boundary_surface(surface_type: str) -> bool:
-        return surface_type.lower() in _BOUNDARY_SURFACE_TYPES
+        return surface_type.lower() in BOUNDARY_SURFACE_TYPES
 
     surface_groups = []
     opening_groups = []

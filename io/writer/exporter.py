@@ -851,8 +851,8 @@ def export_blender_to_citygml3(
         """Every descendant boundary-surface/opening MESH object of
         ``building_obj``, not descending into nested Building/BuildingPart
         parts (those export themselves independently)."""
-        from ...shared.semantic_tree import _is_boundary_surface as _sem_is_surface
-        from ...shared.semantic_tree import _is_opening as _sem_is_opening
+        from ...shared.semantic_tree import is_boundary_surface as _sem_is_surface
+        from ...shared.semantic_tree import is_opening as _sem_is_opening
 
         collected = []
         stack = list(getattr(building_obj, "children", []) or [])
@@ -1001,8 +1001,8 @@ def export_blender_to_citygml3(
         skip README.md decision/section 3.1 requires at the unfiltered
         mesh collection: without it, every semantic child object exports
         as its own top-level city object in addition to the Building."""
-        from ...shared.semantic_tree import _is_boundary_surface as _sem_is_surface
-        from ...shared.semantic_tree import _is_opening as _sem_is_opening
+        from ...shared.semantic_tree import is_boundary_surface as _sem_is_surface
+        from ...shared.semantic_tree import is_opening as _sem_is_opening
 
         if not (_sem_is_surface(o) or _sem_is_opening(o)):
             return False

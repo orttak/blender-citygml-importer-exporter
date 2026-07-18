@@ -25,7 +25,7 @@ from bpy.types import Operator, Panel
 
 from ..shared.ring_opening_sync import (
     RING_OPENING_SYNC_TOLERANCE_M,
-    _building_ancestor,
+    building_ancestor,
     find_ring_opening_pairs,
     sync_opening_to_ring,
     sync_ring_to_opening,
@@ -44,7 +44,7 @@ def _target_pairs(context):
 
     buildings = {}
     for obj in selected:
-        building = _building_ancestor(obj)
+        building = building_ancestor(obj)
         if building is not None and id(building) not in buildings:
             buildings[id(building)] = building
 

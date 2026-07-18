@@ -290,7 +290,7 @@ class BuildingNode:
 _RINGS_PROPERTY = "cgml_rings"
 _APPEARANCE_REFS_PROPERTY = "cgml_appearance_refs"
 
-_BOUNDARY_SURFACE_TYPES = {
+BOUNDARY_SURFACE_TYPES = {
     "wallsurface",
     "roofsurface",
     "groundsurface",
@@ -301,7 +301,7 @@ _BOUNDARY_SURFACE_TYPES = {
 }
 
 _OPENING_SEMANTIC_TYPES = {"window", "door"}
-_OPENING_FEATURE_TYPES = {"window", "windowsurface", "door", "doorsurface"}
+OPENING_FEATURE_TYPES = {"window", "windowsurface", "door", "doorsurface"}
 _INSTALLATION_SEMANTIC_TYPES = {"balcony", "chimney", "buildinginstallation"}
 _INSTALLATION_FEATURE_TYPES = {"buildinginstallation", "intbuildinginstallation"}
 
@@ -316,19 +316,19 @@ def _read_appearance_refs(obj: Any) -> Tuple[str, ...]:
     return tuple(_text(item) for item in _read_json_list(raw))
 
 
-def _is_boundary_surface(obj: Any) -> bool:
+def is_boundary_surface(obj: Any) -> bool:
     feature = _strip_schema_prefix(_safe_get(obj, "cgml3_feature")).lower()
-    return feature in _BOUNDARY_SURFACE_TYPES
+    return feature in BOUNDARY_SURFACE_TYPES
 
 
-def _is_opening(obj: Any) -> bool:
+def is_opening(obj: Any) -> bool:
     if _text(_safe_get(obj, "structure_part")) == "opening":
         return True
     semantic = _text(_safe_get(obj, "cgml_semantic_type")).lower()
     if semantic in _OPENING_SEMANTIC_TYPES:
         return True
     feature = _strip_schema_prefix(_safe_get(obj, "cgml3_feature")).lower()
-    return feature in _OPENING_FEATURE_TYPES
+    return feature in OPENING_FEATURE_TYPES
 
 
 def _is_installation(obj: Any) -> bool:
@@ -368,7 +368,7 @@ def build_surface(obj: Any) -> SurfaceNode:
     """Build a :class:`SurfaceNode` from a single boundary-surface object."""
 
     openings = tuple(
-        build_opening(child) for child in _iter_children(obj) if _is_opening(child)
+        build_opening(child) for child in _iter_children(obj) if is_opening(child)
     )
     return SurfaceNode(
         gml_id=_text(_safe_get(obj, "gml_id")),
@@ -409,7 +409,7 @@ def build_semantic_tree(building_obj: Any) -> BuildingNode:
     installations = []
 
     for child in _iter_children(building_obj):
-        if _is_boundary_surface(child):
+        if is_boundary_surface(child):
             boundary_surfaces.append(build_surface(child))
         elif _is_installation(child):
             installations.append(build_installation(child))

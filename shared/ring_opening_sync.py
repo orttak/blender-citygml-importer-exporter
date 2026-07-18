@@ -58,7 +58,7 @@ import bpy
 from mathutils import Vector
 
 from .object_helpers import breadth_first_descendants
-from .semantic_tree import _is_boundary_surface, _is_opening
+from .semantic_tree import is_boundary_surface, is_opening
 
 # 1 cm. Chosen to absorb float round-trip noise (local<->world matrix
 # multiplication, mesh copy/merge during import/export) without absorbing
@@ -74,7 +74,7 @@ _WINDOW_FEATURE_TYPES = {"window", "windowsurface"}
 def _is_window_opening(obj) -> bool:
     """True only for Window/WindowSurface openings - never Door/DoorSurface.
     Doors have no wall interior ring to pair with (see module docstring)."""
-    if not _is_opening(obj):
+    if not is_opening(obj):
         return False
     feat = str(obj.get("cgml3_feature") or "").strip().lower()
     return feat in _WINDOW_FEATURE_TYPES
@@ -96,13 +96,13 @@ def _collect_semantic_children(building_obj):
         if feat in ("Building", "BuildingPart"):
             continue
         if getattr(child, "type", None) == "MESH" and (
-            _is_boundary_surface(child) or _is_opening(child)
+            is_boundary_surface(child) or is_opening(child)
         ):
             collected.append(child)
     return collected
 
 
-def _building_ancestor(obj):
+def building_ancestor(obj):
     """Walk up ``obj.parent`` until a Building/BuildingPart is found (``obj``
     itself qualifies). Returns ``None`` if ``obj`` has no such ancestor."""
     cur = obj
@@ -241,7 +241,7 @@ def find_ring_opening_pairs(building_obj) -> list:
     spurious cross-window match is considered.
     """
     children = _collect_semantic_children(building_obj)
-    walls = [c for c in children if _is_boundary_surface(c)]
+    walls = [c for c in children if is_boundary_surface(c)]
     windows = [c for c in children if _is_window_opening(c)]
 
     pairs: list[RingOpeningPair] = []
