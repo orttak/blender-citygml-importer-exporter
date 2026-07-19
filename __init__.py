@@ -25,6 +25,7 @@ from .ops import assign_object_part
 from .ops import ring_opening_sync
 from .ops import cut_openings_display
 from .ops import facade_authoring
+from .ops import edit_exit_validation
 from .ui import join_object_parts_panel
 from . import modeltyper
 
@@ -2795,6 +2796,9 @@ classes = (
     facade_authoring.CGML_OT_split_surfaces,
     facade_authoring.CGML_OT_facade_draw,
     facade_authoring.CGML_MT_facade_context,
+    edit_exit_validation.CGML_OT_resolve_ambiguous_sync,
+    edit_exit_validation.CGML_OT_validate_building_openings,
+    edit_exit_validation.CGML_OT_validate_scene_openings,
 )
 
 def register():
@@ -2846,6 +2850,10 @@ def register():
     bpy.types.VIEW3D_MT_edit_mesh_context_menu.append(
         facade_authoring.draw_facade_context_menu
     )
+    try:
+        edit_exit_validation.register()
+    except Exception as e:
+        print(f"[CityGML] Edit-exit validation handler register failed: {e}")
     bpy.types.Scene.cgml3_offset = FloatVectorProperty(
     name="CityModel-Offset", size=3, default=(0.0, 0.0, 0.0)
     )
@@ -2865,6 +2873,10 @@ def register():
         pass
 
 def unregister():
+    try:
+        edit_exit_validation.unregister()
+    except Exception:
+        pass
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_import)
     bpy.types.TOPBAR_MT_file_export.remove(menu_func_export)
     try:

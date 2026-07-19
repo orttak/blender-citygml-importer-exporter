@@ -157,6 +157,17 @@ class CGML3_PT_RingOpeningSync(Panel):
         col.operator(CGML3_OT_SyncRingToOpening.bl_idname, icon="TRACKING_BACKWARDS")
         col.operator(CGML3_OT_SyncOpeningToRing.bl_idname, icon="TRACKING_FORWARDS")
 
+        box = layout.box()
+        box.label(text="Leaving Edit Mode on a Window or its wall")
+        box.label(text="auto-syncs the side that didn't change.")
+        col = box.column(align=True)
+        col.label(text="Wider, explicit checks:")
+        # Referenced by idname string (ops/edit_exit_validation.py) rather
+        # than a Python import - keeps the two ops modules decoupled; the
+        # operator just needs to be registered by the time this draws.
+        col.operator("cgml.validate_building_openings", icon="MOD_BUILD")
+        col.operator("cgml.validate_scene_openings", icon="SCENE_DATA")
+
 
 classes = (
     CGML3_OT_SyncRingToOpening,

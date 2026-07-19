@@ -47,6 +47,7 @@ from ..Openings_Cutter.Openings_Cutter import (
     opening_surface_type_for_version,
     point_to_plane_basis,
 )
+from .ring_opening_sync import OPENING_LINK_KEY
 
 
 # --------------------------------------------------------------------------
@@ -101,9 +102,6 @@ class PlacementRequest:
     confidence: float | None = None
     extras: dict = field(default_factory=dict)
 
-
-# Object property carrying the authoritative fill<->ring pairing (ADR 0004 D2).
-OPENING_LINK_KEY = "cgml_opening_link"
 
 _SOURCE_ELEMENT_TEMPLATES = {
     "2.0": "bldg:opening/bldg:{type}",
