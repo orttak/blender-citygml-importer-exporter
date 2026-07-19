@@ -908,10 +908,10 @@ def export_blender_to_citygml3(
     def _assert_ring_opening_sync(building_obj) -> None:
         """Ticket 09-equivalent guard, reused verbatim for CityGML 2: halt
         export if a WallSurface's gml:interior ring no longer coincides
-        with the Window opening it fills - see shared/ring_opening_sync.py
-        for the schema-neutral pairing/tolerance rules. Doors are never
-        checked (they own no wall ring); an untouched import always
-        passes (distance 0)."""
+        with the Window (or floating Door - ticket 06) opening it fills -
+        see shared/ring_opening_sync.py for the schema-neutral pairing/
+        tolerance rules. A ground-touching Door is never checked (it owns
+        no wall ring); an untouched import always passes (distance 0)."""
         from ...shared.ring_opening_sync import (
             RING_OPENING_SYNC_TOLERANCE_M,
             check_ring_opening_sync,

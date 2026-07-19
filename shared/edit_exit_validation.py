@@ -18,13 +18,15 @@ take and return plain tuples/dicts/strings, no ``bpy``. Only
 live mesh data, mirroring the lazy-bpy-import convention already used by
 ``shared/facade_surface_resolver.py``.
 
-**Scope (ticket 04 bullet 5):** an object is only ever snapshotted/diffed if
-it is itself a Window opening fill or a wall carrying at least one
-``gml:interior`` ring face - checked once, per object, in
+**Scope (ticket 04 bullet 5, extended by facade-authoring ticket 06):** an
+object is only ever snapshotted/diffed if it is itself a ring-paired opening
+fill (every Window, plus a floating Door - see
+``ring_opening_sync.is_ring_paired_opening``) or a wall carrying at least
+one ``gml:interior`` ring face - checked once, per object, in
 ``is_relevant_for_edit_exit``. Anything else (GroundSurface, an
-opening-less RoofSurface, a Door, non-mesh objects, ...) is never
-snapshotted, so exit never has anything to diff for it - no full-model scan
-is ever triggered by an unrelated edit.
+opening-less RoofSurface, a ground-touching Door, non-mesh objects, ...) is
+never snapshotted, so exit never has anything to diff for it - no
+full-model scan is ever triggered by an unrelated edit.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ from typing import NamedTuple
 
 from .ring_opening_sync import (
     RING_OPENING_SYNC_TOLERANCE_M,
-    is_window_opening,
+    is_ring_paired_opening,
     opening_candidate_faces,
     wall_has_interior_ring,
     wall_interior_ring_faces,
@@ -148,11 +150,12 @@ def changed_ring_keys(
 # facade_surface_resolver's lazy-import convention).
 # --------------------------------------------------------------------------
 def is_relevant_for_edit_exit(obj) -> bool:
-    """True only for a Window opening fill, or a wall object carrying at
-    least one ``gml:interior`` ring face - ticket 04's strict local scope."""
+    """True only for a ring-paired opening fill (Window, or a floating Door),
+    or a wall object carrying at least one ``gml:interior`` ring face -
+    ticket 04's strict local scope, extended by ticket 06."""
     if obj is None or getattr(obj, "type", None) != "MESH":
         return False
-    if is_window_opening(obj):
+    if is_ring_paired_opening(obj):
         return True
     return wall_has_interior_ring(obj)
 
@@ -165,7 +168,7 @@ def snapshot_relevant_state(obj):
     """
     if not is_relevant_for_edit_exit(obj):
         return None
-    if is_window_opening(obj):
+    if is_ring_paired_opening(obj):
         verts = []
         for _face_idx, face_verts in opening_candidate_faces(obj):
             verts.extend(tuple(v) for v in face_verts)

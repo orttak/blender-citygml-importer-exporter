@@ -45,12 +45,22 @@ never loses its match to an unrelated nearest-distance guess, narrowed
 first to only the Window objects actually parented to that wall (via
 ``filling_parent_surface_id``) so unrelated walls never cross-match.
 
-Doors are excluded **by construction**, not by omission: a Door is cut
-directly into its own wall's exterior boundary rather than creating a
-``gml:interior`` hole (verified: the wall containing a Door has a
+Doors were originally excluded **by construction**, not by omission: a
+ground-touching Door is cut directly into its own wall's exterior boundary
+rather than creating a ``gml:interior`` hole (verified: such a wall has a
 notched, non-rectangular exterior boundary and owns no Door-specific
-interior ring). Doors are therefore never candidates for pairing in
-``find_ring_opening_pairs`` and can never be flagged as desynced.
+interior ring). That Door has no ring to pair with and can never be
+flagged as desynced.
+
+**Facade-authoring ticket 06 adds one exception:** a *floating* Door (one
+that doesn't reach the wall's lower edge) uses the same
+``InteriorRingOpeningStrategy`` a Window does - ring + fill, opening-link
+minted the same way - and so genuinely is a pairing candidate. Ground vs
+floating is decided at authoring time (ADR 0004 D3); this module tells the
+two apart cheaply, per-object, via the presence of the opening-link id
+(``is_ring_paired_opening`` below) rather than re-deriving the wall's
+geometry - a ground-touching Door (``ExteriorNotchStrategy``, not yet
+implemented) never mints that link, so it stays correctly excluded.
 
 **Open question 2: what are the rings *inside* a Window's own polygon?**
 Verified by inspection: each Window's outward-facing frame face has its
@@ -87,15 +97,38 @@ RING_OPENING_SYNC_TOLERANCE_M = 0.01
 OPENING_LINK_KEY = "cgml_opening_link"
 
 _WINDOW_FEATURE_TYPES = {"window", "windowsurface"}
+_DOOR_FEATURE_TYPES = {"door", "doorsurface"}
 
 
 def is_window_opening(obj) -> bool:
     """True only for Window/WindowSurface openings - never Door/DoorSurface.
-    Doors have no wall interior ring to pair with (see module docstring)."""
+    Every Window is ring+fill by construction (see module docstring)."""
     if not is_opening(obj):
         return False
     feat = str(obj.get("cgml3_feature") or "").strip().lower()
     return feat in _WINDOW_FEATURE_TYPES
+
+
+def is_door_opening(obj) -> bool:
+    """True for Door/DoorSurface openings, regardless of ring/notch topology."""
+    if not is_opening(obj):
+        return False
+    feat = str(obj.get("cgml3_feature") or "").strip().lower()
+    return feat in _DOOR_FEATURE_TYPES
+
+
+def is_ring_paired_opening(obj) -> bool:
+    """True for any opening that owns a wall interior ring to pair with:
+    every Window (always ring+fill), plus a *floating* Door authored via the
+    same ``InteriorRingOpeningStrategy`` (facade-authoring ticket 06) -
+    identified by the opening-link id (ADR 0004 D2) that only that strategy
+    ever mints. A ground-touching Door (``ExteriorNotchStrategy``) carries no
+    ring and no link, so it stays excluded, same as before ticket 06."""
+    if is_window_opening(obj):
+        return True
+    if is_door_opening(obj):
+        return bool(str(obj.get(OPENING_LINK_KEY) or "").strip())
+    return False
 
 
 def _collect_semantic_children(building_obj):
@@ -404,15 +437,16 @@ def _pairs_for_wall(wall, candidates) -> list:
 
 def find_ring_opening_pairs(building_obj) -> list:
     """Pair every WallSurface interior ring under ``building_obj`` with its
-    matching child Window opening face, restricted to Windows whose
-    ``filling_parent_surface_id`` names that specific wall. Doors are never
-    candidates (see module docstring). See ``_pairs_for_wall`` for the
-    opening-link-first / vertex-identity-fallback pairing rule (ADR 0004 D2,
-    facade-authoring ticket 04) applied per wall.
+    matching child ring-paired opening face (every Window, plus a floating
+    Door - see ``is_ring_paired_opening``), restricted to openings whose
+    ``filling_parent_surface_id`` names that specific wall. A ground-touching
+    Door is never a candidate (see module docstring). See ``_pairs_for_wall``
+    for the opening-link-first / vertex-identity-fallback pairing rule (ADR
+    0004 D2, facade-authoring ticket 04) applied per wall.
     """
     children = _collect_semantic_children(building_obj)
     walls = [c for c in children if is_boundary_surface(c)]
-    windows = [c for c in children if is_window_opening(c)]
+    paired_openings = [c for c in children if is_ring_paired_opening(c)]
 
     pairs: list[RingOpeningPair] = []
     for wall in walls:
@@ -420,7 +454,7 @@ def find_ring_opening_pairs(building_obj) -> list:
         if not wall_gml_id:
             continue
         candidates = [
-            w for w in windows
+            w for w in paired_openings
             if str(w.get("filling_parent_surface_id") or "").strip() == wall_gml_id
         ]
         pairs.extend(_pairs_for_wall(wall, candidates))

@@ -10,12 +10,14 @@ operator ever runs automatically - both are explicit, undoable (bl_options
 REGISTER/UNDO) actions the user picks from the CityGML panel or the
 Object context menu, exactly like ``Openings_Cutter``'s existing tools.
 
-Target objects come from the current selection: a selected Window opening
-directly, or a selected WallSurface/Building/BuildingPart (its Window
-descendants are pulled in). Doors are silently excluded from the targeted
-set rather than reported as an error - they have no wall ring to sync by
-design (see ``shared/ring_opening_sync.py`` module docstring), so selecting
-a wall that only has Door children with no Windows correctly does nothing.
+Target objects come from the current selection: a selected ring-paired
+opening directly (a Window, or a floating Door - facade-authoring ticket
+06), or a selected WallSurface/Building/BuildingPart (its ring-paired
+descendants are pulled in). A ground-touching Door is silently excluded
+from the targeted set rather than reported as an error - it has no wall
+ring to sync by design (see ``shared/ring_opening_sync.py`` module
+docstring), so selecting a wall that only has ground-touching Door
+children correctly does nothing.
 """
 
 from __future__ import annotations
