@@ -78,6 +78,7 @@ def parse_x3d_materials(root):
         emissive_rgb = None
         specular_rgb = None
         transparency_value = None
+        shininess_value = None
         for c in x3d.iter():
             if not isinstance(c.tag, str):
                 continue
@@ -90,6 +91,8 @@ def parse_x3d_materials(root):
                 specular_rgb = _parse_rgb_text(c.text)
             elif tag == "transparency" and transparency_value is None:
                 transparency_value = _parse_float_text(c.text)
+            elif tag == "shininess" and shininess_value is None:
+                shininess_value = _parse_float_text(c.text)
 
         rgb = diffuse_rgb or emissive_rgb or specular_rgb
         has_usable_property = rgb is not None or transparency_value is not None
@@ -97,6 +100,13 @@ def parse_x3d_materials(root):
             continue
         if rgb is None:
             rgb = (0.8, 0.8, 0.8)
+        alpha = 1.0 - max(0.0, min(1.0, transparency_value or 0.0))
+        # Preserve the X3D optical fields after the RGBA prefix. Existing
+        # callers deliberately consume only the first four values, while the
+        # material builder uses this optional tail to restore roughness and
+        # emission after a CityGML round-trip.
+        roughness = 1.0 - max(0.0, min(1.0, shininess_value if shininess_value is not None else 0.5))
+        rgba = (*rgb, alpha, roughness, *(emissive_rgb or (0.0, 0.0, 0.0)))
 
         # 2) alle Targets einsammeln (#id oder xlink:href)
         targets = []
@@ -117,7 +127,7 @@ def parse_x3d_materials(root):
         # 3) Targets auf Polygone „entfalten“
         for tid in targets:
             # Fallback: wie bisher -> direkt unter dieser ID eintragen
-            out[tid] = rgb
+            out[tid] = rgba
 
             el = id_lookup.get(tid)
             if el is None or not gml_id_attr:
@@ -132,7 +142,7 @@ def parse_x3d_materials(root):
                 pgid = poly.get(gml_id_attr)
                 if not pgid:
                     continue
-                out[pgid] = rgb
+                out[pgid] = rgba
 
     return out
 

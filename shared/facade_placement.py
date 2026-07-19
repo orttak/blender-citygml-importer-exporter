@@ -14,21 +14,17 @@ and machine-detected element are therefore structurally identical.
 
 Ticket 01 implements only the ``InteriorRingOpeningStrategy`` (a Window):
 
-- An Opening is two coincident sides (ADR 0004 D1): an **opening fill** (its own
-  object) plus a **wall interior ring** (a ``gml:interior`` face left in the host
-  wall mesh). Both are cut with Openings_Cutter's proven ring/UV/material
-  machinery (``create_joined_surfaces``); the fill face is then *moved* out into
-  its own object so the authored shape matches the imported/exploded shape
-  (``io/reader/semantic_explode.py``), and geometry still lives in exactly one
-  place.
+- An Opening has a **wall interior ring** (a ``gml:interior`` face left on the
+  host plane) and an **opening fill** in its own object. Both are cut with
+  Openings_Cutter's proven ring/UV/material machinery
+  (``create_joined_surfaces``); the fill is then moved out and made into a
+  shallow centred prism, so geometry still lives in exactly one place.
 - Every identity is minted fresh (ADR 0004 D5) so the exporter's two dedup traps
   (``io_v2/writer/exporter.py``: skip a shared mesh-data block; skip a reused
   ``gml_polygon_id``) never swallow the instance.
 - A freshly minted **opening link** (ADR 0004 D2) is written to both the fill
-  object and the wall ring material. Ticket 01 only *stamps* it; making it the
-  authoritative export/sync pairing key is ticket 05. Until then the fill and
-  ring are coincident (Openings_Cutter's ``INTERIOR_OFFSET == 0``), so the
-  existing vertex-identity ring/opening sync check passes unchanged.
+  object and the wall ring material. The ring/opening check recognises the two
+  symmetric prism caps while preserving the legacy imported-geometry rule.
 """
 
 from __future__ import annotations
@@ -47,6 +43,7 @@ from ..Openings_Cutter.Openings_Cutter import (
     opening_surface_type_for_version,
     point_to_plane_basis,
 )
+from .object_helpers import face_material
 from .ring_opening_sync import OPENING_LINK_KEY
 
 
@@ -80,7 +77,10 @@ class FacadeElementDefinition:
     semantic_type: str          # Window | Door | Balcony | Chimney
     width: float
     height: float
-    depth: float = 0.0
+    # Newly authored Windows are a shallow, centred solid by default.  This
+    # is deliberately an authoring default: imported meshes never pass through
+    # this definition and therefore retain their source recess/depth.
+    depth: float = 0.04
     frame_thickness: float = 0.0
     wall_offset: float = 0.0
     generator_name: str = ""
@@ -168,10 +168,9 @@ def _place_interior_ring_opening(
     version = detect_citygml_version_for_object(wall)
     schema_version = str(wall.get("cgml_schema_version") or ("2.0" if version == "2.0" else "3.0"))
 
-    # Cut the coincident exterior fill + interior ring into the wall with the
-    # existing, proven machinery. Because INTERIOR_OFFSET == 0 the two faces
-    # share an outline, so the vertex-identity sync check will pass once the
-    # fill lives in its own object.
+    # Cut the planar exterior fill + interior ring into the wall with the
+    # existing, proven machinery. The ring deliberately remains on this plane;
+    # the extracted new Window is made solid below.
     faces_before = len(wall.data.polygons)
     create_joined_surfaces(
         obj=wall,
@@ -201,7 +200,6 @@ def _place_interior_ring_opening(
     ring_mat[OPENING_LINK_KEY] = link
 
     ext_mat = wall.data.materials[wall.data.polygons[ext_face_index].material_index]
-    ext_mat[OPENING_LINK_KEY] = link
     opening_gml_id = str(ext_mat.get("con_surface_id") or "").strip() or f"ID_{uuid.uuid4().hex}"
     filling_parent = str(ext_mat.get("filling_parent_surface_id") or wall.get("gml_id") or "").strip()
 
@@ -214,6 +212,18 @@ def _place_interior_ring_opening(
         name=_fill_object_name(opening_gml_id, schema_version),
     )
     _delete_wall_face(wall, ext_face_index)
+
+    # The cutter material carries the newly minted CityGML identities, but it
+    # began as a copy of the host wall material. Replace it on the new Window
+    # only with a dedicated viewport-glass material; imported materials and the
+    # wall/ring material are never changed.
+    _assign_authored_window_glass(fill)
+
+    # The wall's interior ring stays exactly on the host plane.  Only the new
+    # Window fill is made solid, symmetrically about that plane: this retains
+    # the ring as the export/sync reference while giving authored windows a
+    # visible, physical 4 cm default depth.
+    _make_centered_prism(fill, world_normal, definition.depth)
 
     opening_surface_type = opening_surface_type_for_version("Window", version)
     fill["cgml3_feature"] = opening_surface_type
@@ -268,9 +278,7 @@ def _source_face_info(wall, face_index):
     mw = wall.matrix_world
     world_normal = (mw.to_3x3() @ poly.normal).normalized()
 
-    material = None
-    if 0 <= poly.material_index < len(mesh.materials):
-        material = mesh.materials[poly.material_index]
+    material = face_material(mesh, poly)
 
     uv_layer = mesh.uv_layers.active
     uv_map_name = uv_layer.name if uv_layer is not None else ""
@@ -373,7 +381,7 @@ def _classify_new_faces(wall, new_face_indices):
     ext_idx = int_idx = None
     for fi in new_face_indices:
         poly = wall.data.polygons[fi]
-        mat = wall.data.materials[poly.material_index] if 0 <= poly.material_index < len(wall.data.materials) else None
+        mat = face_material(wall.data, poly)
         if mat is None:
             continue
         if mat.get("Interior"):
@@ -381,6 +389,129 @@ def _classify_new_faces(wall, new_face_indices):
         else:
             ext_idx = fi
     return ext_idx, int_idx
+
+
+# Newly authored Windows use a dedicated warm amber viewport-glass colour;
+# Doors deliberately retain their independent semantic material policy.
+_AUTHORED_WINDOW_GLASS_RGBA = (0.85, 0.55, 0.20, 0.65)
+_AUTHORED_WINDOW_GLASS_ROUGHNESS = 0.15
+_AUTHORED_WINDOW_GLASS_TRANSMISSION = 0.20
+_AUTHORED_WINDOW_GLASS_IOR = 1.45
+_AUTHORED_WINDOW_GLASS_EMISSION = 0.08
+
+
+def _assign_authored_window_glass(fill) -> None:
+    """Give one newly-authored Window a dedicated readable viewport glass.
+
+    The source slot supplies CityGML polygon/surface identifiers only.  The
+    actual Blender material is new and untextured, so a wall texture or its
+    opaque shader cannot leak into the Window.  The low emission lift and
+    disabled back-face culling keep the thin prism legible in Material Preview
+    from frontal and oblique views.  Nothing imported calls this function.
+    """
+    mesh = fill.data
+    source = mesh.materials[0] if mesh.materials else None
+    glass = bpy.data.materials.new("CGML_Authored_Window_Glass")
+    if source is not None:
+        for key in source.keys():
+            glass[key] = source[key]
+    if mesh.materials:
+        mesh.materials[0] = glass
+    else:
+        mesh.materials.append(glass)
+
+    rgba = _AUTHORED_WINDOW_GLASS_RGBA
+    glass.diffuse_color = rgba
+    glass.use_nodes = True
+    glass.use_backface_culling = False
+    glass["x3d_diffuseColor_r"] = rgba[0]
+    glass["x3d_diffuseColor_g"] = rgba[1]
+    glass["x3d_diffuseColor_b"] = rgba[2]
+    # The X3D appearance writer derives transparency from diffuse_color and
+    # roughness/emission from the Principled node below.
+
+    nodes = glass.node_tree.nodes
+    links = glass.node_tree.links
+    nodes.clear()
+    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+    output = nodes.new("ShaderNodeOutputMaterial")
+    links.new(bsdf.outputs["BSDF"], output.inputs["Surface"])
+    bsdf.inputs["Base Color"].default_value = rgba
+    bsdf.inputs["Alpha"].default_value = rgba[3]
+    bsdf.inputs["Roughness"].default_value = _AUTHORED_WINDOW_GLASS_ROUGHNESS
+    bsdf.inputs["IOR"].default_value = _AUTHORED_WINDOW_GLASS_IOR
+    _set_principled_input(bsdf, ("Transmission Weight", "Transmission"), _AUTHORED_WINDOW_GLASS_TRANSMISSION)
+    _set_principled_input(bsdf, ("Emission Color", "Emission"), (rgba[0], rgba[1], rgba[2], 1.0))
+    _set_principled_input(bsdf, ("Emission Strength",), _AUTHORED_WINDOW_GLASS_EMISSION)
+
+    # Blender renamed this setting in 4.3.  Cover both APIs so Material
+    # Preview displays alpha rather than treating the pane as opaque.
+    if hasattr(glass, "surface_render_method"):
+        glass.surface_render_method = 'DITHERED'
+    elif hasattr(glass, "blend_method"):
+        glass.blend_method = 'BLEND'
+        if hasattr(glass, "shadow_method"):
+            glass.shadow_method = 'HASHED'
+
+
+def _set_principled_input(node, names, value) -> None:
+    """Set a Principled socket across Blender's versioned socket names."""
+    for name in names:
+        socket = node.inputs.get(name)
+        if socket is not None:
+            socket.default_value = value
+            return
+
+
+def _make_centered_prism(fill, world_normal, depth: float) -> None:
+    """Replace a newly extracted opening face with a centred closed prism.
+
+    ``create_joined_surfaces`` owns the planar wall-ring construction.  It is
+    intentionally left untouched; this function operates only on the new
+    Window mesh after extraction.  A non-positive explicit depth preserves the
+    legacy planar authoring option.
+    """
+    if depth <= 0.0 or not fill.data.polygons:
+        return
+
+    mesh = fill.data
+    face = mesh.polygons[0]
+    base = [mesh.vertices[vi].co.copy() for vi in face.vertices]
+    if len(base) < 3:
+        return
+
+    # Mesh coordinates are local to the fill object; normals supplied by the
+    # placement context are world-space directions.
+    local_normal = (fill.matrix_world.inverted().to_3x3() @ Vector(world_normal)).normalized()
+    half = float(depth) / 2.0
+    outward = [p + local_normal * half for p in base]
+    inward = [p - local_normal * half for p in base]
+    count = len(base)
+
+    # The extracted face already has the intended exterior winding.  Its
+    # opposite cap reverses that winding; each side connects matching edges.
+    faces = [list(range(count)), list(reversed(range(count, 2 * count)))]
+    faces.extend(
+        [i, (i + 1) % count, count + (i + 1) % count, count + i]
+        for i in range(count)
+    )
+    mesh.clear_geometry()
+    mesh.from_pydata(outward + inward, [], faces)
+    # The material-backed exporter de-duplicates polygons by
+    # ``gml_polygon_id``.  A prism's six faces must consequently have distinct
+    # polygon identities while retaining the same Window surface identity and
+    # appearance.  This affects only this freshly authored mesh.
+    base_material = mesh.materials[0] if mesh.materials else None
+    for index, poly in enumerate(mesh.polygons):
+        if index == 0 or base_material is None:
+            poly.material_index = 0
+            continue
+        material = base_material.copy()
+        material.name = f"{base_material.name}_Prism_{index}"
+        material["gml_polygon_id"] = f"ID_{uuid.uuid4().hex}"
+        mesh.materials.append(material)
+        poly.material_index = len(mesh.materials) - 1
+    mesh.update()
 
 
 def _extract_single_face_object(source_obj, face_index, name):

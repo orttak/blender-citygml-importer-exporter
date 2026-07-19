@@ -49,6 +49,10 @@ from ..shared.semantic_tree import is_boundary_surface
 # §8.3's own example proposal dimensions - a typical residential window).
 DEFAULT_WINDOW_WIDTH = 1.2
 DEFAULT_WINDOW_HEIGHT = 1.4
+# Keep the UI adapter aligned with FacadeElementDefinition's authoring
+# default. Passing 0.0 here overrides that dataclass default and silently
+# turns a new Window back into a planar face.
+DEFAULT_WINDOW_DEPTH = 0.04
 # Screen-pixel movement below which a press+release is a "click" (default
 # size), not a "drag" (exact rectangle) - matches Openings_Cutter's own
 # drag-vs-click convention.
@@ -149,7 +153,7 @@ class CGML_OT_facade_draw(Operator):
     position_uv: FloatVectorProperty(name="Position (U, V)", size=2, default=(0.5, 0.5))
     width: FloatProperty(name="Width", default=DEFAULT_WINDOW_WIDTH, min=0.1)
     height: FloatProperty(name="Height", default=DEFAULT_WINDOW_HEIGHT, min=0.1)
-    depth: FloatProperty(name="Depth", default=0.0, min=0.0)
+    depth: FloatProperty(name="Depth", default=DEFAULT_WINDOW_DEPTH, min=0.0)
     frame_thickness: FloatProperty(name="Frame Thickness", default=0.0, min=0.0)
     wall_offset: FloatProperty(name="Wall Offset", default=0.0)
 

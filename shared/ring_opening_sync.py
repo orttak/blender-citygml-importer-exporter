@@ -68,7 +68,7 @@ from typing import NamedTuple
 import bpy
 from mathutils import Vector
 
-from .object_helpers import breadth_first_descendants
+from .object_helpers import breadth_first_descendants, face_material
 from .semantic_tree import is_boundary_surface, is_opening
 
 # 1 cm. Chosen to absorb float round-trip noise (local<->world matrix
@@ -191,6 +191,33 @@ def _best_alignment(a_verts, b_verts):
     return best_dist, best_delta
 
 
+def _centered_prism_face(ring_verts, opening_faces):
+    """Return a cap face when ``opening_faces`` form a prism centred on ring.
+
+    A newly authored Window is intentionally 2 cm to each side of its wall
+    ring.  It therefore has no *coplanar* cap for the old face-identity check.
+    Treat the pair as aligned only when two congruent caps are equal and
+    opposite translations from the ring (with no tangential drift).  This also
+    recognises the same geometry after GML export/re-import, without changing
+    the handling of a one-sided imported recess.
+    """
+    aligned = []
+    for face_idx, verts in opening_faces:
+        distance, delta = _best_alignment(ring_verts, verts)
+        if not math.isfinite(distance) or distance <= RING_OPENING_SYNC_TOLERANCE_M:
+            continue
+        aligned.append((face_idx, delta))
+
+    for idx, (face_idx, delta) in enumerate(aligned):
+        for other_idx, other_delta in aligned[idx + 1:]:
+            # Opposite cap translations cancel at the ring plane.  This is a
+            # vector test, so a user move along the wall or normal remains a
+            # genuine desync rather than being hidden by equal magnitudes.
+            if (delta + other_delta).length <= RING_OPENING_SYNC_TOLERANCE_M:
+                return face_idx
+    return None
+
+
 def wall_interior_ring_faces(wall_obj):
     """Yield ``(face_index, world_verts, opening_link)`` for every
     ``gml:interior``-ring face owned by ``wall_obj`` itself. Identified the
@@ -205,9 +232,8 @@ def wall_interior_ring_faces(wall_obj):
     mesh = wall_obj.data
     if mesh is None:
         return
-    materials = mesh.materials
     for face in mesh.polygons:
-        mat = materials[face.material_index] if 0 <= face.material_index < len(materials) else None
+        mat = face_material(mesh, face)
         if mat is None or not mat.get("Interior"):
             continue
         link = str(mat.get(OPENING_LINK_KEY) or "").strip()
@@ -237,8 +263,7 @@ def ring_face_link(wall_obj, face_index: int) -> str:
     if mesh is None or not (0 <= face_index < len(mesh.polygons)):
         return ""
     poly = mesh.polygons[face_index]
-    materials = mesh.materials
-    mat = materials[poly.material_index] if 0 <= poly.material_index < len(materials) else None
+    mat = face_material(mesh, poly)
     if mat is None:
         return ""
     return str(mat.get(OPENING_LINK_KEY) or "").strip()
@@ -334,9 +359,20 @@ def _pairs_for_wall(wall, candidates) -> list:
         linked = [of for of in opening_faces if of[3] == ring_link]
         if not linked:
             continue
-        opening, face_idx, verts, _link = min(
-            linked, key=lambda of: _best_alignment(ring_verts, of[2])[0]
+        by_opening = {}
+        for opening, face_idx, verts, _link in linked:
+            by_opening.setdefault(opening, []).append((face_idx, verts))
+        centred = next(
+            ((opening, _centered_prism_face(ring_verts, faces))
+             for opening, faces in by_opening.items()
+             if _centered_prism_face(ring_verts, faces) is not None),
+            None,
         )
+        if centred is not None:
+            opening, face_idx = centred
+            _record(ring_idx, opening, face_idx, 0.0, Vector((0.0, 0.0, 0.0)))
+            continue
+        opening, face_idx, verts, _link = min(linked, key=lambda of: _best_alignment(ring_verts, of[2])[0])
         dist, delta = _best_alignment(ring_verts, verts)
         _record(ring_idx, opening, face_idx, dist, delta)
 
@@ -347,6 +383,12 @@ def _pairs_for_wall(wall, candidates) -> list:
             continue
         for opening, face_idx, verts, _opening_link in opening_faces:
             if id(opening) in used_openings:
+                continue
+            faces = [(idx, candidate_verts) for candidate, idx, candidate_verts, _link in opening_faces
+                     if candidate is opening]
+            centred_face = _centered_prism_face(ring_verts, faces)
+            if centred_face is not None:
+                scored.append((0.0, ring_idx, opening, centred_face, Vector((0.0, 0.0, 0.0))))
                 continue
             dist, delta = _best_alignment(ring_verts, verts)
             scored.append((dist, ring_idx, opening, face_idx, delta))

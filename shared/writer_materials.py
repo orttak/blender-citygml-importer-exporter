@@ -58,7 +58,11 @@ def extract_x3d_params_from_material(mat) -> dict:
         emissive = (0.0, 0.0, 0.0)
         if bsdf:
             try:
-                e_col = tuple(bsdf.inputs["Emission"].default_value)[:3]
+                # Blender 4+ renamed this socket to "Emission Color".  Keep
+                # the legacy spelling for files created with earlier Blender
+                # versions so the X3D round-trip retains the viewport lift.
+                e_socket = bsdf.inputs.get("Emission Color") or bsdf.inputs.get("Emission")
+                e_col = tuple(e_socket.default_value)[:3]
                 e_str = float(bsdf.inputs["Emission Strength"].default_value)
                 emissive = tuple(max(0.0, min(1.0, c * e_str)) for c in e_col)
             except Exception:

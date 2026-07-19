@@ -198,6 +198,7 @@ def main():
 
     from citygml_importer_exporter.shared.facade_placement import OPENING_LINK_KEY
     from citygml_importer_exporter.ops.facade_authoring import (
+        DEFAULT_WINDOW_DEPTH,
         DEFAULT_WINDOW_WIDTH,
         DEFAULT_WINDOW_HEIGHT,
     )
@@ -208,6 +209,8 @@ def main():
     wall, face_index = find_exterior_face("WallSurface")
     check("fixture has an exploded WallSurface with an exterior face", wall is not None)
     if wall is not None:
+        host_plane_point = wall.matrix_world @ wall.data.vertices[wall.data.polygons[face_index].vertices[0]].co
+        host_normal = (wall.matrix_world.to_3x3() @ wall.data.polygons[face_index].normal).normalized()
         select_face_in_edit_mode(wall, face_index)
         check("wall is in Edit Mode before drawing", wall.mode == 'EDIT')
 
@@ -229,6 +232,15 @@ def main():
             check("fill provenance is manual_draw", str(fill.get("cgml_source")) == "manual_draw")
             check_rect_size("single-click default size matches DEFAULT_WINDOW_WIDTH/HEIGHT",
                              fill, DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
+            signed_depths = [
+                ((fill.matrix_world @ vertex.co) - host_plane_point).dot(host_normal)
+                for vertex in fill.data.vertices
+            ]
+            check("single-click Draw Window uses the 0.04 m centred depth default",
+                  abs(max(signed_depths) - 0.02) < 1e-5
+                  and abs(min(signed_depths) + 0.02) < 1e-5
+                  and abs(max(signed_depths) - min(signed_depths) - DEFAULT_WINDOW_DEPTH) < 1e-5,
+                  f"signed range=({min(signed_depths):.6f}, {max(signed_depths):.6f})")
 
         # Leave Edit Mode so the next selection starts clean.
         bpy.ops.object.mode_set(mode='OBJECT')

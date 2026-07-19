@@ -17,12 +17,12 @@ recess depth, uniformly across coplanar and recessed source data.
 **This changes mesh topology and therefore breaks CityGML export** for the
 touched objects (the exporter reconstructs rings from the one-face-per-ring
 topology, and the ticket-09 guard pairs wall interior-ring faces to Windows by
-vertex identity). That is accepted for an inspection tool: the object is marked
-with ``obj["cgml_display_cut"] = True`` so the exporter can warn, export halts
+vertex identity). That is accepted for an inspection tool: every touched
+object is marked with ``obj["cgml_display_cut"] = True`` so the exporter can warn, export halts
 loudly on the ticket-09 guard rather than corrupting silently, and the source
-CityGML is untouched (re-import to export). The permanent fix (ADR 0003
-target: separate export/source ring data from a holed display mesh) supersedes
-this operator, at which point this file is deleted.
+CityGML is untouched (re-import to export). The permanent fix (ADR 0003 target:
+separate export/source ring data from a holed display mesh) supersedes this
+operator, at which point this file is deleted.
 
 Fallback contract (ADR 0003, decision 3): if ``tessellate_polygon`` raises OR
 returns geometry whose total area does not match the expected holed-polygon
@@ -38,6 +38,8 @@ import mathutils.geometry as mg
 from bpy.types import Operator, Panel
 from mathutils import Vector
 
+from ..shared.ring_opening_sync import building_ancestor
+
 DISPLAY_CUT_FLAG = "cgml_display_cut"
 
 # Area agreement tolerance between the tessellated triangles and the expected
@@ -45,7 +47,6 @@ DISPLAY_CUT_FLAG = "cgml_display_cut"
 # small absolute floor so sub-mm polygons don't divide by ~0.
 _AREA_REL_TOL = 0.02
 _AREA_ABS_TOL = 1e-4
-
 
 def _newell(coords) -> Vector:
     """Newell vector of a 3D polygon loop. Its length is twice the loop's area;
@@ -105,8 +106,9 @@ def cut_openings_scene(objects, warn):
     which object they landed in; the open-hole triangles are built in the
     object that owns the exterior face.
 
-    Returns ``(cut, skipped, failed, touched_objects)``. ``warn`` receives one
-    deduplicated message string per problem polygon."""
+    Window and Door geometry is never moved or offset.  Returns
+    ``(cut, skipped, failed, touched_objects)``. ``warn``
+    receives one deduplicated message string per problem polygon."""
     import bmesh
     from collections import defaultdict
 
@@ -222,13 +224,37 @@ def cut_openings_scene(objects, warn):
     return (cut, skipped, failed, touched)
 
 
+def _cut_targets(context):
+    """Return a complete semantic scope for the display cut.
+
+    A cut needs both the Window's interior-ring face and its wall's exterior
+    face.  Those can be separate mesh objects after semantic explode, so using
+    a selected Window object literally produces an empty grouping and a silent
+    zero-cut result.  Selection therefore scopes the operation to its owning
+    Building/BuildingPart; without a semantic ancestor, preserve the previous
+    literal-selection behaviour.
+    """
+    selected = [o for o in context.selected_objects if o.type == 'MESH']
+    if not selected:
+        return [o for o in context.scene.objects if o.type == 'MESH']
+
+    buildings = {building_ancestor(o) for o in selected}
+    buildings.discard(None)
+    if not buildings:
+        return selected
+
+    return [
+        o for o in context.scene.objects
+        if o.type == 'MESH' and building_ancestor(o) in buildings
+    ]
+
+
 class CGML3_OT_CutOpeningsDisplay(Operator):
     """Cut window/door openings into wall surfaces for display.
 
     Interim, display-only (ADR 0003). Opens each wall polygon's gml:interior
-    holes so recessed/coplanar Windows and Doors become visible. Changes
-    topology - do NOT export the affected objects; re-import the source CityGML
-    to export. Undo (Ctrl+Z) restores the imported mesh."""
+    holes so recessed/coplanar Windows and Doors become visible. Changes wall
+    topology only; Window and Door geometry is left unchanged."""
 
     bl_idname = "cgml3.cut_openings_display"
     bl_label = "Cut Openings for Display"
@@ -241,7 +267,7 @@ class CGML3_OT_CutOpeningsDisplay(Operator):
 
     def execute(self, context):
         selected = [o for o in context.selected_objects if o.type == 'MESH']
-        targets = selected if selected else [o for o in context.scene.objects if o.type == 'MESH']
+        targets = _cut_targets(context)
         # Skip objects already cut (idempotency); scene-wide grouping means a
         # single already-cut object no longer contributes interior faces.
         targets = [o for o in targets if o.data and o.data.polygons and not o.get(DISPLAY_CUT_FLAG)]
@@ -291,7 +317,7 @@ class CGML3_PT_CutOpeningsDisplay(Panel):
         layout = self.layout
         box = layout.box()
         box.label(text="Display-only (ADR 0003)", icon="INFO")
-        box.label(text="Opens wall holes so Windows/Doors show.")
+        box.label(text="Opens wall holes; preserves Window/Door geometry.")
         box.label(text="Breaks export for cut objects -")
         box.label(text="re-import the source to export.")
         col = layout.column(align=True)

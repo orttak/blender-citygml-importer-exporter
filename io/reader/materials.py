@@ -222,12 +222,12 @@ def _apply_surface_semantics(
         mat["opening_surface_type"] = parent_surface_type
 
 def _normalize_rgba(color) -> tuple[float, float, float, float]:
-    """Convert an (r, g, b) color to an opaque RGBA tuple, falling back to
-    Blender's default grey on missing/invalid input."""
+    """Convert RGB/RGBA source appearance data to a clamped RGBA tuple."""
 
     if color:
         try:
-            return (float(color[0]), float(color[1]), float(color[2]), 1.0)
+            alpha = float(color[3]) if len(color) > 3 else 1.0
+            return (float(color[0]), float(color[1]), float(color[2]), max(0.0, min(1.0, alpha)))
         except Exception:
             pass
     return (0.8, 0.8, 0.8, 1.0)
@@ -239,6 +239,29 @@ def _apply_diffuse_color_fallback(mat, rgba: tuple[float, float, float, float]) 
     only affects the latter two."""
 
     mat.diffuse_color = rgba
+
+
+def _apply_x3d_optics(mat, color) -> None:
+    """Restore optional X3D shininess/emission carried after an RGBA prefix."""
+
+    if not color or len(color) < 8 or not getattr(mat, "node_tree", None):
+        return
+    try:
+        bsdf = next((node for node in mat.node_tree.nodes if node.type == 'BSDF_PRINCIPLED'), None)
+        if not bsdf:
+            return
+        bsdf.inputs["Roughness"].default_value = float(color[4])
+        emission = tuple(float(value) for value in color[5:8])
+        socket = bsdf.inputs.get("Emission Color") or bsdf.inputs.get("Emission")
+        if socket:
+            socket.default_value = (*emission, 1.0)
+        strength = bsdf.inputs.get("Emission Strength")
+        if strength:
+            # X3D stores the effective emission colour, whereas Blender
+            # splits colour and strength. One preserves that effective value.
+            strength.default_value = 1.0 if any(emission) else 0.0
+    except Exception:
+        pass
 
 
 def get_or_create_material_by_name(name: str, texfile: str | None, color=None):
@@ -290,9 +313,17 @@ def get_or_create_material_by_name(name: str, texfile: str | None, color=None):
         nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
         try:
             bsdf.inputs["Base Color"].default_value = rgba
+            bsdf.inputs["Alpha"].default_value = rgba[3]
         except Exception:
             pass
         _apply_diffuse_color_fallback(mat, rgba)
+        if rgba[3] < 0.999:
+            if hasattr(mat, "surface_render_method"):
+                mat.surface_render_method = 'DITHERED'
+            elif hasattr(mat, "blend_method"):
+                mat.blend_method = 'BLEND'
+                if hasattr(mat, "shadow_method"):
+                    mat.shadow_method = 'HASHED'
     else:
         # Fast path: no texture, no custom color → lightweight material (no node tree)
         _apply_diffuse_color_fallback(mat, rgba)
@@ -355,6 +386,27 @@ def _get_or_create_material_fast(name, texfile, color):
         template_mat = bpy.data.materials[template_name]
         mat = template_mat.copy()
         mat.name = name or "ring_unknown"
+        # Clear per-polygon metadata inherited from the template: the copy
+        # shares the visual node-tree but must NOT carry the template polygon's
+        # con_surface_id / gml_polygon_id / ring-id / etc. - those are set
+        # fresh by apply_materials_uvs() for this specific polygon, and only
+        # if non-empty (guarded by `if surf_id_norm: ...`). Without this
+        # clear, a polygon with no con_surface_id inherits the template
+        # polygon's value and the roundtrip metadata diverges.
+        _PER_POLY_META = (
+            "gml_polygon_id", "gml_ring_id", "con_surface_id",
+            "gml_multisurface_id", "gml_compositesurface_id",
+            "SurfaceTyp", "surface_type", "app_target_or_uri",
+            "is_multisurface_member", "is_compositesurface_member",
+            "filling_parent_surface_id", "opening_surface_id",
+            "cgml3_duplicate_poly_id", "ExteriorPolyId", "Interior",
+            "EPSG",
+        )
+        for _k in _PER_POLY_META:
+            try:
+                del mat[_k]
+            except KeyError:
+                pass
         return mat
 
     # Kein Template vorhanden – Material komplett neu erstellen
@@ -379,11 +431,19 @@ def _get_or_create_material_fast(name, texfile, color):
     else:
         try:
             bsdf.inputs["Base Color"].default_value = rgba
+            bsdf.inputs["Alpha"].default_value = rgba[3]
         except Exception:
             pass
     # Harmless no-op for the texture branch (stays at rgba's (0.8, 0.8, 0.8)
     # default there, same as before this ticket).
     _apply_diffuse_color_fallback(mat, rgba)
+    if not texfile and rgba[3] < 0.999:
+        if hasattr(mat, "surface_render_method"):
+            mat.surface_render_method = 'DITHERED'
+        elif hasattr(mat, "blend_method"):
+            mat.blend_method = 'BLEND'
+            if hasattr(mat, "shadow_method"):
+                mat.shadow_method = 'HASHED'
 
     # Als Template registrieren für spätere Materialien mit gleichen visuellen Eigenschaften
     _node_tree_template_cache[visual_key] = mat.name
@@ -726,6 +786,7 @@ def apply_materials_uvs(
 
         # OPTIMIZED: Template-basierte Material-Erstellung + cached Slot-Lookup
         mat = _get_or_create_material_fast(mat_name, effective_texfile, effective_color)
+        _apply_x3d_optics(mat, effective_color)
         f.material_index = _ensure_material_slot_cached(obj, mat, _slot_cache)
 
         try:

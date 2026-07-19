@@ -209,6 +209,25 @@ def main():
     )
     check("the wall interior ring carries the same opening link (D2)", bool(link) and ring_linked)
 
+    # --- centred-prism regression ---------------------------------------
+    # The host opening ring is the source-plane contract.  It stays exactly
+    # where the cutter placed it; only the new Window is given thickness.
+    ring_face = next(
+        face for face in wall.data.polygons
+        if str(wall.data.materials[face.material_index].get(OPENING_LINK_KEY) or "") == link
+    )
+    ring_before = [wall.matrix_world @ wall.data.vertices[vi].co.copy() for vi in ring_face.vertices]
+    check("authored opening ring remains on its original host-wall plane",
+          all(abs((vertex - ring_before[0]).dot(ctx.normal_world)) < 1e-6 for vertex in ring_before))
+
+    signed = [(fill.matrix_world @ vertex.co - ring_before[0]).dot(ctx.normal_world)
+              for vertex in fill.data.vertices]
+    check("authored Window depth is 0.04 m", abs(max(signed) - min(signed) - 0.04) < 1e-6,
+          f"range=({min(signed):.6f}, {max(signed):.6f})")
+    check("authored Window extends +/- 0.02 m along the host normal",
+          abs(min(signed) + 0.02) < 1e-6 and abs(max(signed) - 0.02) < 1e-6,
+          f"range=({min(signed):.6f}, {max(signed):.6f})")
+
     # --- export + schema validation --------------------------------------
     for version, harness, wrapper in (
         ("3.0", HARNESS_V3, "wrapper_v3.xsd"),
@@ -219,6 +238,38 @@ def main():
         check(f"export CityGML {version} passes the ring/opening sync guard", succeeded, err)
         if succeeded:
             run_xmllint(f"v{version}", Path(out_path), harness, wrapper)
+
+    # Re-import the CityGML 3 output: custom Blender authoring properties do
+    # not participate in this assertion, so this proves the prism itself—not
+    # just in-memory state—survives the round trip.
+    v3_path = Path(out_dir) / "facade01_authored_v30.gml"
+    if v3_path.exists():
+        authored_id = str(fill.get("gml_id"))
+        fresh_import(v3_path)
+        restored = [obj for obj in bpy.data.objects
+                    if str(obj.get("gml_id") or "") == authored_id and obj.type == "MESH"]
+        if not restored:
+            check("export/re-import preserves authored Window prism", False, "authored Window not found")
+        else:
+            restored_signed = [
+                (obj.matrix_world @ vertex.co - ring_before[0]).dot(ctx.normal_world)
+                for obj in restored for vertex in obj.data.vertices
+            ]
+            check("export/re-import preserves authored Window prism",
+                  abs(max(restored_signed) - min(restored_signed) - 0.04) < 1e-6
+                  and abs(min(restored_signed) + 0.02) < 1e-6
+                  and abs(max(restored_signed) - 0.02) < 1e-6,
+                  f"range=({min(restored_signed):.6f}, {max(restored_signed):.6f})")
+            restored_materials = [mat for obj in restored for mat in obj.data.materials if mat]
+            restored_alpha = []
+            for mat in restored_materials:
+                bsdf = next((node for node in mat.node_tree.nodes if node.type == 'BSDF_PRINCIPLED'), None) \
+                    if mat.use_nodes and mat.node_tree else None
+                if bsdf is not None and bsdf.inputs.get("Alpha") is not None:
+                    restored_alpha.append(float(bsdf.inputs["Alpha"].default_value))
+            check("export/re-import preserves readable Window glass transparency",
+                  any(abs(alpha - 0.40) < 1e-5 for alpha in restored_alpha),
+                  f"alphas={restored_alpha}")
 
     if FAILURES:
         print(f"\n[FAIL] facade ticket 01 NOT satisfied ({len(FAILURES)} failure(s)):")
