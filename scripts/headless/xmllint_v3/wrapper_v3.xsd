@@ -31,4 +31,6 @@
              schemaLocation="../../../Schema/citygml_3/building/3.0/building.xsd"/>
   <xs:import namespace="http://www.opengis.net/citygml/appearance/3.0"
              schemaLocation="../../../Schema/citygml_3/appearance/3.0/appearance.xsd"/>
+  <xs:import namespace="http://www.opengis.net/citygml/generics/3.0"
+             schemaLocation="../../../Schema/citygml_3/generics/3.0/generics.xsd"/>
 </xs:schema>
