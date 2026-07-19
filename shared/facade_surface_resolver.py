@@ -44,6 +44,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from .object_helpers import face_material
 from .semantic_tree import BOUNDARY_SURFACE_TYPES, is_boundary_surface
 
 Point3 = tuple  # (x, y, z) of float
@@ -255,9 +256,7 @@ def surface_needs_split(obj, face_index: int) -> bool:
     if not polygons or not (0 <= face_index < len(polygons)):
         return False
     poly = polygons[face_index]
-    materials = getattr(mesh, "materials", [])
-    mat_index = getattr(poly, "material_index", -1)
-    mat = materials[mat_index] if 0 <= mat_index < len(materials) else None
+    mat = face_material(mesh, poly)
     if mat is None:
         return False
     surface_type = str(mat.get("SurfaceTyp") or mat.get("surface_type") or "").strip().lower()
@@ -298,8 +297,7 @@ def resolve_surface_context(obj, face_index: int):
 
     frame = compute_facade_frame(world_points)
 
-    materials = mesh.materials
-    mat = materials[poly.material_index] if 0 <= poly.material_index < len(materials) else None
+    mat = face_material(mesh, poly)
     semantic_id = str(
         obj.get("gml_id") or (mat.get("con_surface_id") if mat is not None else "") or ""
     ).strip()

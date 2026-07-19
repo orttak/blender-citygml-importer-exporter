@@ -16,6 +16,14 @@ def safe_get(block: Any, key: str, default: Any = None) -> Any:
         return default
 
 
+def face_material(mesh: Any, poly: Any) -> Any:
+    """The material a mesh polygon's ``material_index`` points at, or ``None``
+    if the index is out of range (an empty/mismatched material slot list)."""
+    materials = mesh.materials
+    idx = poly.material_index
+    return materials[idx] if 0 <= idx < len(materials) else None
+
+
 def breadth_first_descendants(
     obj: Any,
     should_descend: Optional[Callable[[Any], bool]] = None,
