@@ -20,9 +20,12 @@ from __future__ import annotations
 import bmesh
 import bpy
 import gpu
+import time
 from bpy.props import FloatProperty, FloatVectorProperty, IntProperty, StringProperty
 from bpy.types import Menu, Operator
+from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
+from mathutils import Vector
 
 from ..Openings_Cutter.Openings_Cutter import (
     build_opening_cutter_snap_cache,
@@ -33,9 +36,11 @@ from ..Openings_Cutter.Openings_Cutter import (
 from ..shared.facade_placement import (
     FacadeElementDefinition,
     PlacementRequest,
+    definition_from_window_source,
     place_semantic_element,
     surface_rect_from_drag,
     surface_uv_from_world_point,
+    surface_world_point_from_uv,
 )
 from ..shared.facade_surface_resolver import (
     resolve_surface_context,
@@ -57,6 +62,47 @@ DEFAULT_WINDOW_DEPTH = 0.04
 # size), not a "drag" (exact rectangle) - matches Openings_Cutter's own
 # drag-vs-click convention.
 DRAG_CLICK_THRESHOLD_PX = 4.0
+_STAMP_TRACE = {"token": 0, "last": None, "until": 0.0}
+
+
+def _start_semantic_stamp_trace(source_name: str) -> None:
+    """Emit a short, change-only console trace for the source -> target flow.
+
+    This is deliberately diagnostic-only: it never selects an object, changes
+    mode, or creates geometry.  It expires after three minutes and helps identify
+    whether a user reached target Edit Mode and actually invoked Stamp.
+    """
+    _STAMP_TRACE["token"] += 1
+    token = _STAMP_TRACE["token"]
+    _STAMP_TRACE["last"] = None
+    _STAMP_TRACE["until"] = time.monotonic() + 180.0
+    print(f"[SEMANTIC_STAMP_TRACE] SOURCE_CAPTURED source={source_name!r}; waiting for target Edit Mode")
+
+    def tick():
+        if token != _STAMP_TRACE["token"] or time.monotonic() >= _STAMP_TRACE["until"]:
+            if token == _STAMP_TRACE["token"]:
+                print("[SEMANTIC_STAMP_TRACE] STOPPED: no Semantic Stamp invocation observed")
+            return None
+        obj = bpy.context.active_object
+        mode = getattr(obj, "mode", "NONE") if obj is not None else "NONE"
+        feature = str(obj.get("cgml3_feature") or "") if obj is not None else ""
+        selected_faces = -1
+        if obj is not None and obj.type == 'MESH' and mode == 'EDIT':
+            try:
+                selected_faces = sum(1 for face in bmesh.from_edit_mesh(obj.data).faces if face.select)
+            except RuntimeError:
+                selected_faces = -1
+        state = (getattr(obj, "name", None), getattr(obj, "type", None), mode, feature, selected_faces)
+        if state != _STAMP_TRACE["last"]:
+            _STAMP_TRACE["last"] = state
+            print(
+                "[SEMANTIC_STAMP_TRACE] "
+                f"active={state[0]!r} type={state[1]} mode={state[2]} "
+                f"feature={state[3]!r} selected_faces={state[4]}"
+            )
+        return 0.25
+
+    bpy.app.timers.register(tick, first_interval=0.1)
 
 
 def _selected_face(context):
@@ -71,6 +117,15 @@ def _selected_face(context):
     if len(selected) != 1:
         return None, -1
     return obj, selected[0].index
+
+
+def _is_window_object(obj):
+    return (
+        obj is not None
+        and obj.type == 'MESH'
+        and str(obj.get("cgml3_feature") or "").strip().lower()
+        in {"window", "windowsurface"}
+    )
 
 
 class CGML_OT_split_surfaces(Operator):
@@ -353,6 +408,318 @@ class CGML_OT_facade_draw(Operator):
         return {'FINISHED'}
 
 
+class CGML_OT_set_semantic_stamp_source(Operator):
+    """Remember the selected CityGML Window as the next Stamp template."""
+
+    bl_idname = "cgml.set_semantic_stamp_source"
+    bl_label = "Set Semantic Stamp Source"
+    bl_description = "Use the selected CityGML Window as the Semantic Stamp source"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return _is_window_object(context.active_object) and context.active_object.mode == 'OBJECT'
+
+    def execute(self, context):
+        source = context.active_object
+        context.scene["cgml_semantic_stamp_source"] = source.name
+        # The source is now durable scene state.  Leaving it as the active
+        # object makes the very next Tab enter Edit Mode on the source Window,
+        # which is the opposite of the intended source -> target workflow.
+        # Clear only the viewport selection; no source geometry is copied or
+        # otherwise changed here.
+        source.select_set(False)
+        context.view_layer.objects.active = None
+        _start_semantic_stamp_trace(source.name)
+        self.report({'INFO'}, f"Semantic Stamp source set to '{source.name}'; now select a target WallSurface")
+        return {'FINISHED'}
+
+
+class SEMANTIC_OT_stamp(Operator):
+    """Click a target WallSurface face repeatedly to drop independent copies
+    of the remembered Window ("Semantic stamp" - CONTEXT.md's Facade
+    Authoring glossary: "Repeatedly placing a chosen element ... by clicking
+    target surfaces, each click producing a new independent placement").
+
+    A ghost preview of the source Window's own footprint (its own measured
+    width/height - ``definition_from_window_source``) follows the mouse,
+    projected onto the target face's plane with the same Openings_Cutter
+    snap/mouse-to-plane machinery Draw Window uses. Each left-click places one
+    independent copy and pushes its own undo step; Esc/right-click ends the
+    session. ``execute()`` alone (no ``invoke()``/modal) stays self-sufficient
+    for the F9 redo panel and headless/direct calls, placing exactly one copy
+    at ``position_uv`` (default: the target face centre).
+    """
+
+    bl_idname = "cgml.semantic_stamp"
+    bl_label = "Semantic Stamp"
+    bl_description = "Click a WallSurface face repeatedly to place copies of the Semantic Stamp source Window"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    # Persisted for F9 redo and headless calls.  The source is normally set
+    # from Object Mode using CGML_OT_set_semantic_stamp_source before entering
+    # Edit Mode; a direct operator caller may set it explicitly instead.
+    source_object_name: StringProperty(default="", options={'HIDDEN'})
+
+    # Resolved target, persisted as registered properties (not plain instance
+    # attributes) so they survive Blender re-running execute() for the F9
+    # redo panel - re-running invoke() is not part of that flow. Mirrors
+    # CGML_OT_facade_draw's contract.
+    object_name: StringProperty(default="", options={'HIDDEN'})
+    face_index: IntProperty(default=-1, options={'HIDDEN'})
+    position_uv: FloatVectorProperty(name="Position (U, V)", size=2, default=(0.5, 0.5))
+
+    _handle = None
+    _surface = None
+    _source_name = ""
+    _ghost_width = 0.0
+    _ghost_height = 0.0
+    _ghost_screen_corners = None
+    _placed_count = 0
+    snap_cache = None
+    current_mouse = None
+    current_snap_active = False
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return obj is not None and obj.type == 'MESH' and obj.mode == 'EDIT'
+
+    def _source(self, context):
+        name = self.source_object_name or str(context.scene.get("cgml_semantic_stamp_source") or "")
+        source = bpy.data.objects.get(name) if name else None
+        if _is_window_object(source):
+            return source
+
+        # This also supports a source Window kept selected alongside the
+        # target while entering Edit Mode, without requiring an extra action.
+        for candidate in context.selected_objects:
+            if candidate is not context.active_object and _is_window_object(candidate):
+                return candidate
+        return None
+
+    def _resolve_target_surface(self, context):
+        """The single selected Edit-Mode face, resolved and validated as a
+        WallSurface ``SurfaceContext`` (already-``self.report``'d on failure) -
+        Stamp's target contract matches Draw Window's single-face contract;
+        repeated clicks (not multi-face selection) are how Stamp places more
+        than one copy."""
+        obj, face_index = _selected_face(context)
+        if obj is None:
+            self.report({'WARNING'}, "Select exactly one target WallSurface face for Semantic Stamp")
+            return None
+        try:
+            surface = resolve_surface_context_for_face(obj, face_index)
+        except ValueError as e:
+            self.report({'ERROR'}, str(e))
+            return None
+        if surface.semantic_type.lower() != "wallsurface":
+            self.report(
+                {'ERROR'},
+                f"Semantic Stamp Window needs a WallSurface face, got "
+                f"{surface.semantic_type or 'an unrecognized surface'}",
+            )
+            return None
+        return surface
+
+    # -- interactive entry: click repeatedly to place copies -----------------
+    def invoke(self, context, event):
+        if context.area is None or context.area.type != 'VIEW_3D':
+            self.report({'ERROR'}, "Only available in the 3D viewport.")
+            return {'CANCELLED'}
+
+        source = self._source(context)
+        if source is None:
+            self.report(
+                {'ERROR'},
+                "Select a CityGML Window in Object Mode and choose 'Set Semantic Stamp Source' first",
+            )
+            return {'CANCELLED'}
+
+        surface = self._resolve_target_surface(context)
+        if surface is None:
+            return {'CANCELLED'}
+
+        try:
+            definition = definition_from_window_source(source)
+        except ValueError as e:
+            self.report({'ERROR'}, str(e))
+            return {'CANCELLED'}
+
+        self._source_name = source.name
+        self._surface = surface
+        self._ghost_width = definition.width
+        self._ghost_height = definition.height
+        self._ghost_screen_corners = None
+        self._placed_count = 0
+        self.object_name = surface.object_name
+        self.face_index = surface.face_indices[0]
+
+        self.snap_cache = build_opening_cutter_snap_cache(context)
+        mouse_xy = (event.mouse_region_x, event.mouse_region_y)
+        self.current_mouse, self.snap_cache, self.current_snap_active = resolve_opening_cutter_snap_mouse(
+            context, mouse_xy, snap_cache=self.snap_cache,
+        )
+        self._update_ghost(context, mouse_xy)
+
+        args = (self, context)
+        self._handle = bpy.types.SpaceView3D.draw_handler_add(self.draw_callback, args, 'WINDOW', 'POST_PIXEL')
+        context.window_manager.modal_handler_add(self)
+        context.area.tag_redraw()
+        print(f"[SEMANTIC_STAMP_TRACE] MODAL_ENTER source={source.name!r} target={surface.object_name!r}")
+        return {'RUNNING_MODAL'}
+
+    def _update_ghost(self, context, mouse_xy):
+        """Recompute the click-follow ghost rectangle (the source Window's
+        own measured footprint, centred on the mouse's current projection
+        onto the target plane) as 2D region points for ``draw_callback``."""
+        world_pt, self.current_mouse, self.snap_cache, self.current_snap_active = project_opening_cutter_mouse_to_plane(
+            context, mouse_xy, self._surface.origin_world, self._surface.normal_world, snap_cache=self.snap_cache,
+        )
+        if world_pt is None:
+            self._ghost_screen_corners = None
+            return
+
+        h_axis = Vector(self._surface.horizontal_axis_world).normalized()
+        v_axis = Vector(self._surface.vertical_axis_world).normalized()
+        half_w = self._ghost_width * 0.5
+        half_h = self._ghost_height * 0.5
+        corners_world = [
+            world_pt + h_axis * -half_w + v_axis * -half_h,
+            world_pt + h_axis * half_w + v_axis * -half_h,
+            world_pt + h_axis * half_w + v_axis * half_h,
+            world_pt + h_axis * -half_w + v_axis * half_h,
+        ]
+        region, rv3d = context.region, context.space_data.region_3d
+        screen_corners = [view3d_utils.location_3d_to_region_2d(region, rv3d, p) for p in corners_world]
+        self._ghost_screen_corners = screen_corners if all(c is not None for c in screen_corners) else None
+
+    def _place_at_mouse(self, context, mouse_xy):
+        world_pt, _mouse, self.snap_cache, self.current_snap_active = project_opening_cutter_mouse_to_plane(
+            context, mouse_xy, self._surface.origin_world, self._surface.normal_world, snap_cache=self.snap_cache,
+        )
+        if world_pt is None:
+            self.report({'WARNING'}, "Could not project the click onto the surface plane.")
+            return
+
+        source = bpy.data.objects.get(self._source_name)
+        if source is None:
+            self.report({'ERROR'}, f"Semantic Stamp source '{self._source_name}' no longer exists")
+            return
+
+        try:
+            # The placement service reads the source Window's own geometry
+            # directly (its own facade frame, not a resolved host wall - see
+            # shared/facade_placement._source_window_axes), so no Blender
+            # parent/metadata resolution or reparenting is needed here.
+            created = place_semantic_element(
+                source_object=source,
+                surface_context=self._surface,
+                position_world=world_pt,
+            )
+        except (ValueError, RuntimeError, NotImplementedError) as e:
+            print(f"[SEMANTIC_STAMP_TRACE] click placement error={e}")
+            self.report({'ERROR'}, str(e))
+            return
+
+        self._placed_count += 1
+        # One undo step per stamped copy, not one for the whole click session -
+        # matches how Blender's own stroke-based modal tools (sculpt/paint)
+        # make each mark individually undoable.
+        bpy.ops.ed.undo_push(message=f"Semantic Stamp: {created.name}")
+        print(f"[SEMANTIC_STAMP_TRACE] PLACED #{self._placed_count} {created.name!r} on {self._surface.object_name!r}")
+        self.report({'INFO'}, f"Stamped '{created.name}' ({self._placed_count} this session)")
+
+    def modal(self, context, event):
+        if context.area:
+            context.area.tag_redraw()
+
+        if event.type == 'MOUSEMOVE':
+            self._update_ghost(context, (event.mouse_region_x, event.mouse_region_y))
+            return {'RUNNING_MODAL'}
+
+        if event.type in {'ESC', 'RIGHTMOUSE'}:
+            self._finish(context)
+            print(f"[SEMANTIC_STAMP_TRACE] MODAL_END placed={self._placed_count}")
+            return {'FINISHED'} if self._placed_count else {'CANCELLED'}
+
+        if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
+            self._place_at_mouse(context, (event.mouse_region_x, event.mouse_region_y))
+            return {'RUNNING_MODAL'}
+
+        return {'RUNNING_MODAL'}
+
+    def _finish(self, context):
+        self.snap_cache = None
+        self.current_snap_active = False
+        self._ghost_screen_corners = None
+        if self._handle is not None:
+            bpy.types.SpaceView3D.draw_handler_remove(self._handle, 'WINDOW')
+            self._handle = None
+
+    @staticmethod
+    def draw_callback(self, context):
+        if self._ghost_screen_corners:
+            (x1, y1), (x2, y2), (x3, y3), (x4, y4) = self._ghost_screen_corners
+            verts = [(x1, y1), (x2, y2), (x3, y3), (x4, y4)]
+            indices = ((0, 1), (1, 2), (2, 3), (3, 0))
+
+            shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+            batch = batch_for_shader(shader, "LINES", {"pos": verts}, indices=indices)
+            gpu.state.blend_set("ALPHA")
+            gpu.state.line_width_set(2.0)
+            shader.bind()
+            shader.uniform_float("color", (0.1, 0.7, 1.0, 0.9))
+            batch.draw(shader)
+            gpu.state.line_width_set(1.0)
+            gpu.state.blend_set("NONE")
+
+        if self.current_snap_active:
+            draw_opening_cutter_snap_marker(self.current_mouse)
+
+    # -- headless-sufficient placement: redo panel + direct/testing calls ----
+    def execute(self, context):
+        source = self._source(context)
+        if source is None:
+            self.report(
+                {'ERROR'},
+                "Select a CityGML Window in Object Mode and choose 'Set Semantic Stamp Source' first",
+            )
+            return {'CANCELLED'}
+
+        if self.object_name:
+            wall = bpy.data.objects.get(self.object_name)
+            if wall is None:
+                self.report({'ERROR'}, f"'{self.object_name}' no longer exists")
+                return {'CANCELLED'}
+            try:
+                surface = resolve_surface_context(wall, self.face_index)
+            except ValueError as e:
+                self.report({'ERROR'}, str(e))
+                return {'CANCELLED'}
+        else:
+            surface = self._resolve_target_surface(context)
+            if surface is None:
+                return {'CANCELLED'}
+            self.object_name = surface.object_name
+            self.face_index = surface.face_indices[0]
+
+        world_pt = surface_world_point_from_uv(surface, tuple(self.position_uv))
+        try:
+            created = place_semantic_element(
+                source_object=source,
+                surface_context=surface,
+                position_world=world_pt,
+            )
+        except (ValueError, RuntimeError, NotImplementedError) as e:
+            self.report({'ERROR'}, str(e))
+            return {'CANCELLED'}
+
+        _STAMP_TRACE["until"] = 0.0
+        self.report({'INFO'}, f"Stamped '{created.name}' onto '{surface.object_name}'")
+        return {'FINISHED'}
+
+
 class CGML_MT_facade_context(Menu):
     """CityGML Facade quick-actions submenu (Edit-Mode face context menu,
     ADR 0004 D9). Draw Door/Balcony/Start Stamp are added by later tickets."""
@@ -365,6 +732,7 @@ class CGML_MT_facade_context(Menu):
         layout.operator(
             CGML_OT_facade_draw.bl_idname, text="Draw Window", icon='MOD_BUILD',
         ).semantic_type = 'Window'
+        layout.operator(SEMANTIC_OT_stamp.bl_idname, text="Semantic Stamp", icon='DUPLICATE')
         layout.separator()
         layout.operator(CGML_OT_split_surfaces.bl_idname, icon='MOD_EXPLODE')
 
@@ -379,8 +747,17 @@ def draw_facade_context_menu(self, context):
     layout.menu(CGML_MT_facade_context.bl_idname, icon='HOME')
 
 
+def draw_semantic_stamp_source_context_menu(self, context):
+    """Object-mode source capture for the first step of the Stamp flow."""
+    if _is_window_object(context.active_object):
+        self.layout.separator()
+        self.layout.operator(CGML_OT_set_semantic_stamp_source.bl_idname, icon='COPYDOWN')
+
+
 classes = (
     CGML_OT_split_surfaces,
     CGML_OT_facade_draw,
+    CGML_OT_set_semantic_stamp_source,
+    SEMANTIC_OT_stamp,
     CGML_MT_facade_context,
 )

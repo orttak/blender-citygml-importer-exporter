@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 
 import bmesh
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 from ..Openings_Cutter.Openings_Cutter import (
     create_joined_surfaces,
@@ -113,22 +113,128 @@ _SOURCE_ELEMENT_TEMPLATES = {
 # Public API
 # --------------------------------------------------------------------------
 def place_semantic_element(
-    definition: FacadeElementDefinition,
-    surface: SurfaceContext,
-    placement: PlacementRequest,
+    definition: FacadeElementDefinition | None = None,
+    surface: SurfaceContext | None = None,
+    placement: PlacementRequest | None = None,
+    *,
+    source_object=None,
+    surface_context: SurfaceContext | None = None,
+    position_world=None,
+    size_override: tuple[float, float] | None = None,
+    rotation_override=None,
 ) -> bpy.types.Object:
-    """Sole headless authoring sink. Dispatches per element kind to a strategy
-    and returns the created element object (the opening fill, for a Window).
+    """Sole headless authoring sink for Draw and Semantic Stamp.
 
-    Ticket 01 supports only Window (interior-ring opening); Door/Balcony/Chimney
-    strategies land in later tickets.
+    ``definition``/``surface``/``placement`` is the parametric Draw path.
+    The keyword-only form is the Semantic Stamp path:
+
+    ``place_semantic_element(source_object=..., surface_context=...,
+    position_world=...)``.
+
+    Both forms deliberately converge before strategy dispatch.  The stamp
+    adapter extracts the source Window's physical width, height and depth;
+    its orientation is supplied by the target ``SurfaceContext`` (not copied
+    from the source world transform), and the usual opening/ring, identity,
+    hierarchy and exporter metadata logic remains the one implementation.
+    ``rotation_override`` is reserved for future non-window assets; Windows
+    always align to their host WallSurface.
     """
+    if source_object is not None:
+        if any(value is not None for value in (definition, surface, placement)):
+            raise ValueError("Semantic Stamp accepts either source_object or a Draw placement, not both")
+        if surface_context is None or position_world is None:
+            raise ValueError("Semantic Stamp requires surface_context and position_world")
+        if rotation_override is not None:
+            raise ValueError("Window Semantic Stamp does not support rotation_override")
+        definition = definition_from_window_source(source_object)
+        placement = PlacementRequest(
+            position_uv=surface_uv_from_world_point(surface_context, position_world),
+            size_override=size_override,
+            source="semantic_stamp",
+        )
+        surface = surface_context
+
+    if definition is None or surface is None or placement is None:
+        raise ValueError("place_semantic_element requires definition, surface and placement")
+
     kind = (definition.semantic_type or "").strip().lower()
     if kind == "window":
         return _place_interior_ring_opening(definition, surface, placement)
     raise NotImplementedError(
         f"place_semantic_element: '{definition.semantic_type}' is not implemented "
         "in ticket 01 (only Window / interior-ring opening)."
+    )
+
+
+def _source_window_axes(source_object) -> tuple[Vector, Vector, Vector]:
+    """A Window's own (horizontal, vertical, normal) facade frame, derived
+    purely from its own mesh - the same pure math ``resolve_surface_context``
+    uses for a WallSurface face (``facade_surface_resolver.compute_facade_frame``),
+    applied here to the Window's own largest planar face instead.
+
+    Semantic Stamp only ever needs to *read* the source Window's own shape; it
+    never needs to know which WallSurface it came from. Resolving that host is
+    both unnecessary and unreliable - imported openings' recorded
+    ``filling_parent_surface_id`` can be orphaned (the real host WallSurface
+    was never imported/exploded, or the id diverged from the object graph) -
+    so deriving the frame from the source's own geometry keeps Stamp working
+    regardless of what, if anything, the source is parented to or references.
+    """
+    from .facade_surface_resolver import compute_facade_frame
+
+    mesh = source_object.data
+    if not mesh.polygons:
+        raise ValueError(f"Semantic Stamp source '{source_object.name}' has no geometry")
+    mw = source_object.matrix_world
+    largest = max(mesh.polygons, key=lambda p: p.area)
+    world_points = [tuple(mw @ mesh.vertices[vi].co) for vi in largest.vertices]
+    frame = compute_facade_frame(world_points)
+    return Vector(frame.horizontal_axis), Vector(frame.vertical_axis), Vector(frame.normal)
+
+
+def definition_from_window_source(source_object) -> FacadeElementDefinition:
+    """Read a Window template's dimensions without reading Blender selection.
+
+    Width/height/depth are measured by projecting the source's own
+    world-space vertices onto its own self-derived facade frame
+    (``_source_window_axes``) even when the object has rotation or
+    non-uniform transforms. The created fill is then replaced with a fully
+    independent copy of this source mesh by ``_apply_stamp_source_copy``
+    below.
+
+    Public (not module-private): the interactive Semantic Stamp operator
+    (``ops/facade_authoring.py``) also calls this directly to size its
+    click-follow ghost preview before any placement happens.
+    """
+    if source_object is None or getattr(source_object, "type", None) != "MESH":
+        raise ValueError("Semantic Stamp source must be a Window mesh object")
+    feature = str(source_object.get("cgml3_feature") or "").strip().lower()
+    if feature not in {"window", "windowsurface"}:
+        raise ValueError(
+            f"Semantic Stamp source '{source_object.name}' is not a CityGML Window"
+        )
+
+    h_axis, v_axis, n_axis = _source_window_axes(source_object)
+    points = [source_object.matrix_world @ vertex.co for vertex in source_object.data.vertices]
+    if not points:
+        raise ValueError(f"Semantic Stamp source '{source_object.name}' has no geometry")
+
+    def extent(axis):
+        values = [point.dot(axis) for point in points]
+        return max(values) - min(values)
+
+    width, height, depth = extent(h_axis), extent(v_axis), extent(n_axis)
+    if width <= 1e-9 or height <= 1e-9:
+        raise ValueError(
+            f"Semantic Stamp source '{source_object.name}' has degenerate Window dimensions"
+        )
+    return FacadeElementDefinition(
+        semantic_type="Window",
+        width=width,
+        height=height,
+        depth=depth,
+        generator_name="semantic_stamp",
+        source_object_name=source_object.name,
     )
 
 
@@ -225,6 +331,20 @@ def _place_interior_ring_opening(
     # visible, physical 4 cm default depth.
     _make_centered_prism(fill, world_normal, definition.depth)
 
+    # Stamp is deliberately not a parametric re-creation: the cutter above
+    # creates the paired wall interior ring, then this replaces its temporary
+    # fill with an independent copy of the source Window's mesh, modifiers,
+    # display settings and author-defined custom properties.  Semantic/export
+    # identity is re-minted below, never inherited from the source.
+    stamp_matrix = None
+    if definition.source_object_name:
+        source_object = bpy.data.objects.get(definition.source_object_name)
+        if source_object is None:
+            raise ValueError(f"Semantic Stamp source '{definition.source_object_name}' no longer exists")
+        stamp_matrix = _apply_stamp_source_copy(
+            fill, source_object, surface, placement.position_uv,
+        )
+
     opening_surface_type = opening_surface_type_for_version("Window", version)
     fill["cgml3_feature"] = opening_surface_type
     fill["gml_id"] = opening_gml_id
@@ -236,7 +356,12 @@ def _place_interior_ring_opening(
     if filling_parent:
         fill["filling_parent_surface_id"] = filling_parent
         fill["opening_surface_id"] = filling_parent
+        fill["cgml_parent_id"] = filling_parent
     fill[OPENING_LINK_KEY] = link
+    fill["semantic_type"] = "Window"
+
+    if definition.source_object_name:
+        _remint_stamp_material_identities(fill.data, opening_gml_id, filling_parent)
 
     # Provenance (D10) - records origin only.
     fill["cgml_source"] = placement.source
@@ -255,7 +380,7 @@ def _place_interior_ring_opening(
     else:
         bpy.context.scene.collection.objects.link(fill)
     fill.parent = wall
-    fill.matrix_world = wall.matrix_world.copy()
+    fill.matrix_world = stamp_matrix if stamp_matrix is not None else wall.matrix_world.copy()
 
     if original_mode == 'EDIT':
         bpy.ops.object.mode_set(mode='EDIT')
@@ -266,6 +391,140 @@ def _place_interior_ring_opening(
 # --------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------
+_STAMP_IDENTITY_OVERRIDE_KEYS = {
+    "gml_id",
+    "cgml_parent_id",
+    "filling_parent_surface_id",
+    "opening_surface_id",
+    OPENING_LINK_KEY,
+    "cgml_source",
+    "cgml_source_element",
+    "cgml_schema_version",
+    "cgml3_feature",
+    "structure_part",
+}
+
+
+def _stamp_target_matrix(surface: SurfaceContext, position_uv) -> Matrix:
+    """World matrix whose local X/Y/Z are target right/up/normal axes."""
+    h_axis = Vector(surface.horizontal_axis_world).normalized()
+    v_axis = Vector(surface.vertical_axis_world).normalized()
+    normal = Vector(surface.normal_world).normalized()
+    centre = surface_world_point_from_uv(surface, position_uv)
+    return Matrix((
+        (h_axis.x, v_axis.x, normal.x, centre.x),
+        (h_axis.y, v_axis.y, normal.y, centre.y),
+        (h_axis.z, v_axis.z, normal.z, centre.z),
+        (0.0, 0.0, 0.0, 1.0),
+    ))
+
+
+def _apply_stamp_source_copy(fill, source, surface: SurfaceContext, position_uv) -> Matrix:
+    """Replace the cutter's temporary fill with a true, independent source copy.
+
+    Source local transform is baked into the copied mesh, then the object is
+    given a unit-scale target-frame matrix.  This preserves source geometry
+    (including its local recess/offset) while ensuring the new object itself
+    has ``scale == (1, 1, 1)`` as required by the stamp contract.
+    """
+    if source.type != "MESH":
+        raise ValueError("Semantic Stamp source must be a mesh object")
+
+    old_mesh = fill.data
+    copied_mesh = source.data.copy()
+    copied_mesh.name = f"{source.data.name}_SemanticStamp"
+
+    # Bake the source's own local offset into the independent mesh so target
+    # object scale stays at one rather than leaking the source object's scale
+    # into the new instance transform. The reference frame is the source's
+    # *own* facade frame/centroid (not a resolved host WallSurface's matrix -
+    # some imported Window objects are parented to a Building, and their
+    # filling-parent metadata can even be orphaned, pointing at no live
+    # object at all), so this never depends on finding the source's host.
+    h_axis, v_axis, n_axis = _source_window_axes(source)
+    world_points = [source.matrix_world @ vertex.co for vertex in source.data.vertices]
+    centroid = sum(world_points, Vector()) / len(world_points)
+    source_frame = Matrix((
+        (h_axis.x, v_axis.x, n_axis.x, centroid.x),
+        (h_axis.y, v_axis.y, n_axis.y, centroid.y),
+        (h_axis.z, v_axis.z, n_axis.z, centroid.z),
+        (0.0, 0.0, 0.0, 1.0),
+    ))
+    source_local = source_frame.inverted() @ source.matrix_world
+    for vertex in copied_mesh.vertices:
+        vertex.co = source_local @ vertex.co
+    copied_mesh.update()
+    fill.data = copied_mesh
+    if old_mesh.users == 0:
+        bpy.data.meshes.remove(old_mesh)
+
+    _copy_stamp_custom_properties(source, fill)
+    _copy_stamp_modifiers(source, fill)
+    _copy_stamp_display_settings(source, fill)
+    return _stamp_target_matrix(surface, position_uv)
+
+
+def _copy_stamp_custom_properties(source, target) -> None:
+    """Copy authoring parameters while excluding source-specific identity."""
+    for key in source.keys():
+        if key not in _STAMP_IDENTITY_OVERRIDE_KEYS:
+            target[key] = source[key]
+
+
+def _copy_stamp_modifiers(source, target) -> None:
+    """Recreate the source modifier stack without sharing modifier objects."""
+    target.modifiers.clear()
+    for source_modifier in source.modifiers:
+        target_modifier = target.modifiers.new(source_modifier.name, source_modifier.type)
+        for prop in source_modifier.bl_rna.properties:
+            if prop.identifier in {"name", "rna_type", "type"} or prop.is_readonly:
+                continue
+            try:
+                value = getattr(source_modifier, prop.identifier)
+                # Self-references must point to the independent stamped copy.
+                setattr(target_modifier, prop.identifier, target if value is source else value)
+            except (AttributeError, TypeError, ValueError):
+                # Some RNA properties are context-only or collection-valued;
+                # Blender creates their safe defaults with the modifier.
+                continue
+
+
+def _copy_stamp_display_settings(source, target) -> None:
+    """Carry the source object's viewport-facing display choices forward."""
+    for attr in (
+        "display_type", "display_bounds_type", "show_name", "show_axis",
+        "show_bounds", "show_wire", "show_all_edges", "show_texture_space",
+        "show_transparent", "color",
+    ):
+        try:
+            setattr(target, attr, getattr(source, attr))
+        except (AttributeError, TypeError, ValueError):
+            continue
+
+
+def _remint_stamp_material_identities(mesh, opening_gml_id: str, filling_parent: str) -> None:
+    """Keep source appearance while avoiding exporter identity de-duplication.
+
+    Visual material settings/nodes/textures are copied from the source slot.
+    Every output polygon receives a distinct material copy only because the
+    exporter uses ``gml_polygon_id`` as an identity key; reusing the source
+    material object would cause stamped geometry to be omitted on export.
+    """
+    source_slots = list(mesh.materials)
+    source_indices = [polygon.material_index for polygon in mesh.polygons]
+    mesh.materials.clear()
+    for polygon, source_index in zip(mesh.polygons, source_indices):
+        original = source_slots[source_index] if source_index < len(source_slots) else None
+        material = original.copy() if original is not None else bpy.data.materials.new("CGML_Stamped_Window")
+        material.name = f"{material.name}_Stamp"
+        material["con_surface_id"] = opening_gml_id
+        material["gml_polygon_id"] = f"ID_{uuid.uuid4().hex}"
+        if filling_parent:
+            material["filling_parent_surface_id"] = filling_parent
+        mesh.materials.append(material)
+        polygon.material_index = len(mesh.materials) - 1
+
+
 def _source_face_info(wall, face_index):
     """Selection-free analogue of Openings_Cutter.get_selected_face_info: read a
     host face's material, active UV map, outward normal, and a source UV mapping
@@ -352,6 +611,21 @@ def surface_uv_from_world_point(surface: SurfaceContext, world_point) -> tuple[f
     u = rel.dot(surface.horizontal_axis_world) / surface.width if surface.width > 1e-9 else 0.5
     v = rel.dot(surface.vertical_axis_world) / surface.height if surface.height > 1e-9 else 0.5
     return u, v
+
+
+def surface_world_point_from_uv(surface: SurfaceContext, position_uv) -> Vector:
+    """The inverse of ``surface_uv_from_world_point``: a fractional (u, v)
+    position's world point in the surface's own frame. Used both by the
+    placement kernel (target-frame matrix below) and by the interactive
+    Semantic Stamp operator to resolve ``execute()``'s redo-panel/headless
+    ``position_uv`` back to the world point ``place_semantic_element``'s
+    stamp path requires."""
+    u, v = position_uv
+    return (
+        Vector(surface.origin_world)
+        + Vector(surface.horizontal_axis_world) * (float(u) * surface.width)
+        + Vector(surface.vertical_axis_world) * (float(v) * surface.height)
+    )
 
 
 def surface_rect_from_drag(surface: SurfaceContext, world_start, world_end):

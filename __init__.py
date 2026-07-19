@@ -2795,6 +2795,8 @@ classes = (
     cut_openings_display.CGML3_PT_CutOpeningsDisplay,
     facade_authoring.CGML_OT_split_surfaces,
     facade_authoring.CGML_OT_facade_draw,
+    facade_authoring.CGML_OT_set_semantic_stamp_source,
+    facade_authoring.SEMANTIC_OT_stamp,
     facade_authoring.CGML_MT_facade_context,
     edit_exit_validation.CGML_OT_resolve_ambiguous_sync,
     edit_exit_validation.CGML_OT_validate_building_openings,
@@ -2850,6 +2852,9 @@ def register():
     bpy.types.VIEW3D_MT_edit_mesh_context_menu.append(
         facade_authoring.draw_facade_context_menu
     )
+    bpy.types.VIEW3D_MT_object_context_menu.append(
+        facade_authoring.draw_semantic_stamp_source_context_menu
+    )
     try:
         edit_exit_validation.register()
     except Exception as e:
@@ -2900,6 +2905,12 @@ def unregister():
     try:
         bpy.types.VIEW3D_MT_edit_mesh_context_menu.remove(
             facade_authoring.draw_facade_context_menu
+        )
+    except Exception:
+        pass
+    try:
+        bpy.types.VIEW3D_MT_object_context_menu.remove(
+            facade_authoring.draw_semantic_stamp_source_context_menu
         )
     except Exception:
         pass
