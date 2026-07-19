@@ -14,8 +14,9 @@ and machine-detected element are therefore structurally identical.
 
 Ticket 01 implements the ``InteriorRingOpeningStrategy`` for a Window;
 facade-authoring ticket 06 reuses it verbatim for a *floating* Door (one
-that doesn't reach the wall's lower edge - a ground-touching Door instead
-needs the ``ExteriorNotchStrategy``, not yet implemented):
+that doesn't reach the wall's lower edge). A ground-touching Door instead
+uses the ``ExteriorNotchStrategy`` (``_place_exterior_notch_opening``
+below, ticket 06's deferred half):
 
 - An Opening has a **wall interior ring** (a ``gml:interior`` face left on the
   host plane) and an **opening fill** in its own object. Both are cut with
@@ -28,6 +29,15 @@ needs the ``ExteriorNotchStrategy``, not yet implemented):
 - A freshly minted **opening link** (ADR 0004 D2) is written to both the fill
   object and the wall ring material. The ring/opening check recognises the two
   symmetric prism caps while preserving the legacy imported-geometry rule.
+
+A ground-touching Door has no ring at all: the host wall's own exterior
+boundary polygon is reshaped so its lower edge has a notch carved into it,
+reaching the boundary (see ``shared/ring_opening_sync.py``'s module
+docstring, "Doors were originally excluded by construction"). The exterior
+fill is still cut with ``create_joined_surfaces(generate_interior=False)``;
+no interior-ring face is created and no opening link is minted, so
+``is_ring_paired_opening`` stays False for it, same as any legacy imported
+ground Door.
 """
 
 from __future__ import annotations
@@ -43,6 +53,8 @@ from mathutils import Matrix, Vector
 from ..Openings_Cutter.Openings_Cutter import (
     create_joined_surfaces,
     detect_citygml_version_for_object,
+    ensure_uv_layer,
+    fit_uv_affine_from_source,
     opening_surface_type_for_version,
     point_to_plane_basis,
 )
@@ -89,6 +101,13 @@ DEFAULT_WINDOW_DEPTH = 0.04
 # own named constant since the two tolerances answer different questions.
 DOOR_GROUND_TOLERANCE_M = 0.01
 
+# A notch is only valid when the target face really has a straight bottom
+# boundary for the door to replace.  This is intentionally much tighter than
+# the classification tolerance above: the latter absorbs a user's near-ground
+# draw, whereas this protects the mesh topology from a sloped/trapezoidal
+# boundary.
+NOTCH_BOUNDARY_TOLERANCE_M = 1e-5
+
 
 @dataclass
 class FacadeElementDefinition:
@@ -122,6 +141,15 @@ class PlacementRequest:
     model_version: str | None = None
     confidence: float | None = None
     extras: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _ExteriorNotchGeometry:
+    face_index: int
+    edge_index: int
+    opening_corners: tuple[Vector, Vector, Vector, Vector]
+    edge_start_contact: Vector
+    edge_end_contact: Vector
 
 
 _SOURCE_ELEMENT_TEMPLATES = {
@@ -182,14 +210,13 @@ def place_semantic_element(
     if kind == "window":
         return _place_interior_ring_opening(definition, surface, placement)
     if kind == "door":
-        if door_touches_ground(surface, placement, definition):
-            raise NotImplementedError(
-                "place_semantic_element: this Door reaches the wall's lower "
-                "edge, which needs the ExteriorNotchStrategy (facade-authoring "
-                "ticket 06 follow-up) - not yet implemented. Pass "
-                "FacadeElementDefinition(door_touches_ground=False) to force "
-                "the floating (ring + fill) topology instead."
-            )
+        if definition.door_touches_ground is False:
+            return _place_interior_ring_opening(definition, surface, placement)
+        notch, reason = _resolve_exterior_notch_geometry(surface, definition, placement)
+        if notch is not None:
+            return _place_exterior_notch_opening(definition, surface, placement, notch)
+        if definition.door_touches_ground is True:
+            raise ValueError(f"Cannot force a ground-notch Door: {reason}")
         return _place_interior_ring_opening(definition, surface, placement)
     raise NotImplementedError(
         f"place_semantic_element: '{definition.semantic_type}' is not implemented "
@@ -202,10 +229,13 @@ def door_touches_ground(
     placement: PlacementRequest,
     definition: FacadeElementDefinition,
 ) -> bool:
-    """The ADR 0004 D3 ground-vs-floating classifier for a Door: True if its
-    bottom edge sits within ``DOOR_GROUND_TOLERANCE_M`` of the host surface's
-    own bottom edge (v=0 in the surface frame). ``definition.door_touches_ground``
-    is the explicit user override (ticket 06) and always wins when set.
+    """The ADR 0004 D3 ground-vs-floating *candidate* classifier for a Door:
+    True if its bottom edge sits within ``DOOR_GROUND_TOLERANCE_M`` of the
+    host surface's bottom extent (v=0 in the surface frame).
+    ``_resolve_exterior_notch_geometry`` then verifies that the drawn Door
+    actually crosses one live host boundary edge before a notch is made.
+    ``definition.door_touches_ground`` is the explicit user override and
+    always wins when set.
 
     Pure UV-frame arithmetic over the three plain-data arguments - no mesh,
     no ``bpy.context`` - so it is exercised directly by the headless test
@@ -421,6 +451,8 @@ def _place_interior_ring_opening(
         fill["cgml_parent_id"] = filling_parent
     fill[OPENING_LINK_KEY] = link
     fill["semantic_type"] = canonical_type
+    if canonical_type == "Door":
+        fill["cgml_authoring_topology"] = "floating_ring"
 
     if definition.source_object_name:
         _remint_stamp_material_identities(fill.data, opening_gml_id, filling_parent)
@@ -448,6 +480,328 @@ def _place_interior_ring_opening(
         bpy.ops.object.mode_set(mode='EDIT')
 
     return fill
+
+
+# --------------------------------------------------------------------------
+# ExteriorNotchStrategy (ground-touching Door, facade-authoring ticket 06
+# follow-up)
+# --------------------------------------------------------------------------
+def _place_exterior_notch_opening(
+    definition: FacadeElementDefinition,
+    surface: SurfaceContext,
+    placement: PlacementRequest,
+    notch: _ExteriorNotchGeometry,
+) -> bpy.types.Object:
+    """A ground-touching Door: an unpaired exterior fill cut into the host
+    wall, with the wall's own exterior boundary polygon reshaped to have a
+    notch reaching its lower edge - no interior ring, no opening link (module
+    docstring above / ``shared/ring_opening_sync.py``)."""
+    wall = bpy.data.objects.get(surface.object_name)
+    if wall is None or wall.type != "MESH":
+        raise ValueError(f"SurfaceContext.object_name {surface.object_name!r} is not a mesh object")
+    if not surface.face_indices:
+        raise ValueError("SurfaceContext.face_indices is empty - no host face to cut into")
+
+    original_mode = wall.mode
+    if original_mode == 'EDIT':
+        bpy.ops.object.mode_set(mode='OBJECT')
+
+    face_index = notch.face_index
+    mesh = wall.data
+    if not (0 <= face_index < len(mesh.polygons)):
+        raise ValueError(f"face_index {face_index} out of range for {wall.name!r}")
+    src_material, uv_json, uv_map_name, world_normal = _source_face_info(wall, face_index)
+    if src_material is None:
+        raise ValueError("host face carries no material - cannot resolve surface ids/UVs")
+
+    corners = list(notch.opening_corners)
+
+    version = detect_citygml_version_for_object(wall)
+    schema_version = str(wall.get("cgml_schema_version") or ("2.0" if version == "2.0" else "3.0"))
+
+    # Cut only the planar exterior fill - no interior ring, ADR 0004 D3.
+    faces_before = len(wall.data.polygons)
+    create_joined_surfaces(
+        obj=wall,
+        world_corners=corners,
+        opening_type="Door",
+        plane_normal=world_normal,
+        source_material=src_material,
+        uv_mapping_json=uv_json,
+        source_uv_map_name=uv_map_name,
+        source_face_index=face_index,
+        generate_interior=False,
+    )
+    new_face_indices = list(range(faces_before, len(wall.data.polygons)))
+    if len(new_face_indices) != 1:
+        raise RuntimeError(
+            "expected create_joined_surfaces(generate_interior=False) to add exactly one "
+            f"exterior fill face, got {len(new_face_indices)}"
+        )
+    ext_face_index = new_face_indices[0]
+
+    ext_mat = wall.data.materials[wall.data.polygons[ext_face_index].material_index]
+    opening_gml_id = str(ext_mat.get("con_surface_id") or "").strip() or f"ID_{uuid.uuid4().hex}"
+    filling_parent = str(ext_mat.get("filling_parent_surface_id") or wall.get("gml_id") or "").strip()
+
+    # Move the exterior fill face into its own object, then delete it from the
+    # wall - same as the InteriorRingOpeningStrategy above. ext_face_index is
+    # always the wall's highest-indexed face at this point (just appended by
+    # create_joined_surfaces), so deleting it never shifts face_index.
+    fill = _extract_single_face_object(
+        wall,
+        ext_face_index,
+        name=_fill_object_name(opening_gml_id, schema_version, "Door"),
+    )
+    _delete_wall_face(wall, ext_face_index)
+
+    # Only now reshape the host boundary - it appends a new face of its own,
+    # so it must run after the fill extraction above, never before it.
+    _notch_host_face(
+        wall, notch, surface,
+        uv_json, uv_map_name,
+    )
+
+    _assign_authored_door_material(fill)
+    _make_centered_prism(fill, world_normal, definition.depth)
+
+    opening_surface_type = opening_surface_type_for_version("Door", version)
+    fill["cgml3_feature"] = opening_surface_type
+    fill["gml_id"] = opening_gml_id
+    fill["structure_part"] = "opening"
+    fill["cgml_schema_version"] = schema_version
+    fill["cgml_source_element"] = _SOURCE_ELEMENT_TEMPLATES.get(
+        "2.0" if version == "2.0" else "3.0", _SOURCE_ELEMENT_TEMPLATES["3.0"]
+    ).format(type=opening_surface_type)
+    if filling_parent:
+        fill["filling_parent_surface_id"] = filling_parent
+        fill["opening_surface_id"] = filling_parent
+        fill["cgml_parent_id"] = filling_parent
+    # Deliberately no OPENING_LINK_KEY: there is no wall interior ring to pair
+    # with (ring_opening_sync.is_ring_paired_opening relies on its absence).
+    fill["semantic_type"] = "Door"
+    fill["cgml_authoring_topology"] = "ground_notch"
+
+    # Provenance (D10) - records origin only.
+    fill["cgml_source"] = placement.source
+    if placement.model_name:
+        fill["cgml_model_name"] = placement.model_name
+    if placement.model_version:
+        fill["cgml_model_version"] = placement.model_version
+    if placement.confidence is not None:
+        fill["cgml_confidence"] = float(placement.confidence)
+
+    for coll in wall.users_collection:
+        coll.objects.link(fill)
+        break
+    else:
+        bpy.context.scene.collection.objects.link(fill)
+    fill.parent = wall
+    fill.matrix_world = wall.matrix_world.copy()
+
+    if original_mode == 'EDIT':
+        bpy.ops.object.mode_set(mode='EDIT')
+
+    return fill
+
+
+def _notch_corners_world(surface: SurfaceContext, definition, placement):
+    """The four world-space corners of a ground-touching Door's rectangle,
+    as ``(top_right, top_left, bottom_left, bottom_right)`` - the same corner
+    order ``_rect_corners_world`` returns. Unlike that helper, the bottom
+    edge is pinned to exactly ``v=0`` (the host surface's own bottom edge)
+    rather than centred on the placement's UV, so the notch always reaches
+    the wall's real boundary regardless of float noise in the classifier's
+    tolerance band."""
+    h_axis = Vector(surface.horizontal_axis_world).normalized()
+    v_axis = Vector(surface.vertical_axis_world).normalized()
+    origin = Vector(surface.origin_world)
+
+    u, _v = placement.position_uv
+    if placement.size_override is not None:
+        elem_w, elem_h = placement.size_override
+    else:
+        elem_w, elem_h = definition.width, definition.height
+    half_w = elem_w / 2.0
+
+    centre_u = origin + h_axis * (u * surface.width)
+    bottom_left = centre_u - h_axis * half_w
+    bottom_right = centre_u + h_axis * half_w
+    top_left = bottom_left + v_axis * elem_h
+    top_right = bottom_right + v_axis * elem_h
+    return top_right, top_left, bottom_left, bottom_right
+
+
+def _resolve_exterior_notch_geometry(
+    surface: SurfaceContext,
+    definition: FacadeElementDefinition,
+    placement: PlacementRequest,
+) -> tuple[_ExteriorNotchGeometry | None, str]:
+    """Find the real boundary crossings of a door drawn through the ground.
+
+    The opening is the part of the drawn rectangle that lies in the wall. Its
+    two lower side edges must cross one host boundary edge; that edge can be
+    sloped, so no coordinate is snapped to an invented horizontal baseline.
+    """
+    wall = bpy.data.objects.get(surface.object_name)
+    if wall is None or wall.type != "MESH":
+        return None, f"SurfaceContext.object_name {surface.object_name!r} is not a mesh object"
+    if not surface.face_indices:
+        return None, "SurfaceContext.face_indices is empty"
+    face_index = surface.face_indices[0]
+    mesh = wall.data
+    if not (0 <= face_index < len(mesh.polygons)):
+        return None, f"face_index {face_index} is out of range for {wall.name!r}"
+    poly = mesh.polygons[face_index]
+    if len(poly.vertices) < 3:
+        return None, f"host face {face_index} is degenerate"
+
+    origin = Vector(surface.origin_world)
+    h_axis = Vector(surface.horizontal_axis_world).normalized()
+    v_axis = Vector(surface.vertical_axis_world).normalized()
+    world_positions = [wall.matrix_world @ mesh.vertices[vi].co.copy() for vi in poly.vertices]
+    host = [((point - origin).dot(h_axis), (point - origin).dot(v_axis)) for point in world_positions]
+    top_right, top_left, bottom_left, bottom_right = _rect_corners_world(surface, definition, placement)
+    door = [((point - origin).dot(h_axis), (point - origin).dot(v_axis)) for point in (top_right, top_left, bottom_left, bottom_right)]
+    if not all(_point_in_or_on_polygon(point, host) for point in door[:2]):
+        return None, "the Door top edge lies outside the host face"
+    left = _segment_polygon_hit(door[1], door[2], host)
+    right = _segment_polygon_hit(door[0], door[3], host)
+    if left is None or right is None:
+        return None, "the drawn Door does not cross the host boundary on both lower sides"
+    left_edge, left_point = left
+    right_edge, right_point = right
+    if left_edge != right_edge:
+        return None, "the Door crosses more than one host boundary edge"
+
+    def world(point):
+        return origin + h_axis * point[0] + v_axis * point[1]
+
+    start, end = host[left_edge], host[(left_edge + 1) % len(host)]
+    left_t = _edge_parameter(start, end, left_point)
+    right_t = _edge_parameter(start, end, right_point)
+    left_world, right_world = world(left_point), world(right_point)
+    if left_t <= right_t:
+        opening = (top_right, top_left, left_world, right_world)
+        start_contact, end_contact = left_world, right_world
+    else:
+        opening = (top_left, top_right, right_world, left_world)
+        start_contact, end_contact = right_world, left_world
+    return _ExteriorNotchGeometry(face_index, left_edge, opening, start_contact, end_contact), ""
+
+
+def _edge_parameter(start, end, point) -> float:
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    return ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / max(dx * dx + dy * dy, 1e-12)
+
+
+def _segment_polygon_hit(start, end, polygon):
+    """The boundary hit furthest from the Door's top corner."""
+    hits = []
+    for index, edge_start in enumerate(polygon):
+        edge_end = polygon[(index + 1) % len(polygon)]
+        hit = _segment_intersection(start, end, edge_start, edge_end)
+        if hit is not None:
+            t, point = hit
+            if t > NOTCH_BOUNDARY_TOLERANCE_M:
+                hits.append((t, index, point))
+    if not hits:
+        return None
+    _t, index, point = max(hits)
+    return index, point
+
+
+def _segment_intersection(a, b, c, d):
+    ab = (b[0] - a[0], b[1] - a[1])
+    cd = (d[0] - c[0], d[1] - c[1])
+    det = ab[0] * cd[1] - ab[1] * cd[0]
+    if abs(det) <= NOTCH_BOUNDARY_TOLERANCE_M:
+        return None
+    ac = (c[0] - a[0], c[1] - a[1])
+    t = (ac[0] * cd[1] - ac[1] * cd[0]) / det
+    u = (ac[0] * ab[1] - ac[1] * ab[0]) / det
+    if -NOTCH_BOUNDARY_TOLERANCE_M <= t <= 1 + NOTCH_BOUNDARY_TOLERANCE_M and -NOTCH_BOUNDARY_TOLERANCE_M <= u <= 1 + NOTCH_BOUNDARY_TOLERANCE_M:
+        return t, (a[0] + t * ab[0], a[1] + t * ab[1])
+    return None
+
+
+def _point_in_or_on_polygon(point, polygon) -> bool:
+    """Inclusive 2-D ray test in a surface's horizontal/vertical frame."""
+    x, y = point
+    inside = False
+    for index, (x1, y1) in enumerate(polygon):
+        x2, y2 = polygon[(index + 1) % len(polygon)]
+        dx, dy = x2 - x1, y2 - y1
+        cross = (x - x1) * dy - (y - y1) * dx
+        if abs(cross) <= NOTCH_BOUNDARY_TOLERANCE_M and min(x1, x2) - NOTCH_BOUNDARY_TOLERANCE_M <= x <= max(x1, x2) + NOTCH_BOUNDARY_TOLERANCE_M and min(y1, y2) - NOTCH_BOUNDARY_TOLERANCE_M <= y <= max(y1, y2) + NOTCH_BOUNDARY_TOLERANCE_M:
+            return True
+        if (y1 > y) != (y2 > y):
+            x_at_y = x1 + (y - y1) * dx / dy
+            if x < x_at_y:
+                inside = not inside
+    return inside
+
+
+def _notch_host_face(wall, notch, surface, uv_mapping_json, uv_map_name):
+    """Reshape the host WallSurface's own exterior boundary polygon so its
+    lower edge has a notch carved out matching a ground-touching Door's
+    footprint (ADR 0004 D3 ExteriorNotchStrategy) - see module docstring.
+
+    Deletes the face's original 4 vertices/edges (unshared with any other
+    face - every ``create_joined_surfaces`` face gets brand-new coincident
+    verts, never reused ones) and rebuilds an 8-vertex loop: the two original
+    "top" vertices, plus the door's own 4 corners spliced in across its
+    original bottom edge, tracing up into the notch and back down instead of
+    straight across.
+    """
+    mesh = wall.data
+    face_index = notch.face_index
+    poly = mesh.polygons[face_index]
+    mw = wall.matrix_world
+    mw_inv = mw.inverted()
+    loop_vertex_indices = list(poly.vertices)
+    world_positions = [mw @ mesh.vertices[vi].co.copy() for vi in loop_vertex_indices]
+
+    new_world_positions = []
+    for idx, point in enumerate(world_positions):
+        new_world_positions.append(point)
+        if idx == notch.edge_index:
+            # Follow the existing boundary direction into the opening, across
+            # its top, and back to the same boundary.  The contact points are
+            # calculated intersections, so this also works on a sloped edge.
+            new_world_positions.extend([
+                notch.opening_corners[2],
+                notch.opening_corners[1],
+                notch.opening_corners[0],
+                notch.opening_corners[3],
+            ])
+    new_local_positions = [mw_inv @ p for p in new_world_positions]
+
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bm.faces.ensure_lookup_table()
+    old_face = bm.faces[face_index]
+    material_index = old_face.material_index
+    bmesh.ops.delete(bm, geom=[old_face], context="FACES")
+
+    new_verts = [bm.verts.new(co) for co in new_local_positions]
+    bm.verts.ensure_lookup_table()
+    new_face = bm.faces.new(new_verts)
+    new_face.material_index = material_index
+
+    # Same UV map create_joined_surfaces just wrote the exterior fill into,
+    # so the reshaped host face's UVs land in the map the exporter reads.
+    uv_layer = ensure_uv_layer(bm, uv_map_name)
+    if uv_mapping_json:
+        mapping = json.loads(uv_mapping_json)
+        fitted = fit_uv_affine_from_source(mapping, new_world_positions)
+        for loop, uv in zip(new_face.loops, fitted):
+            loop[uv_layer].uv = (uv.x, uv.y)
+
+    bm.normal_update()
+    bm.to_mesh(mesh)
+    bm.free()
+    mesh.update()
 
 
 # --------------------------------------------------------------------------

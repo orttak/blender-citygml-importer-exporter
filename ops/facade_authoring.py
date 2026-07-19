@@ -3,9 +3,8 @@
 # Year: 2026
 """Thin-adapter operators for LoD3 facade authoring (ADR 0004 / facade-authoring
 tickets 02-03/06). The Edit-Mode face context-menu, the inline "split into
-surfaces" action (D6), and "Draw Window"/"Draw Door" (D9) land here; a
-ground-touching Door (``ExteriorNotchStrategy``) and Balcony are later
-tickets. Every geometry/semantics decision lives in
+surfaces" action (D6), and "Draw Window"/"Draw Door" (D9, both topologies)
+land here; Balcony is a later ticket. Every geometry/semantics decision lives in
 ``shared/facade_surface_resolver.py`` and ``shared/facade_placement.py`` -
 this module only reads the selected face + mouse and calls those. The one
 other thing it reads from is ``Openings_Cutter/Openings_Cutter.py``'s
@@ -45,7 +44,6 @@ from ..shared.facade_placement import (
     FacadeElementDefinition,
     PlacementRequest,
     definition_from_window_source,
-    door_touches_ground,
     place_semantic_element,
     surface_rect_from_drag,
     surface_uv_from_world_point,
@@ -225,17 +223,15 @@ class CGML_OT_facade_draw(Operator):
     wall_offset: FloatProperty(name="Wall Offset", default=0.0)
 
     # Door-only (ADR 0004 D3): geometry decides ground-notch vs floating
-    # ring+fill by default; this forces either topology. GROUND currently
-    # still raises (ExteriorNotchStrategy is a later ticket) - it exists here
-    # now so the redo panel already has the full 3-way choice ticket 06 asks
-    # for, and so a false-positive "touches ground" classification on a
-    # genuinely floating door can be overridden today.
+    # ring+fill by default; this forces either topology - so a false-positive
+    # "touches ground" classification on a genuinely floating door (or vice
+    # versa) can be overridden.
     door_topology: EnumProperty(
         name="Door Topology",
         items=(
             ('AUTO', "Auto (geometry)", "Decide from the drawn rectangle's position (ADR 0004 D3)"),
             ('FLOATING', "Force Floating (Ring)", "Always use the interior-ring + fill topology, like a Window"),
-            ('GROUND', "Force Ground Notch", "Always use the exterior-boundary notch topology (not yet implemented)"),
+            ('GROUND', "Force Ground Notch", "Always use the exterior-boundary notch topology"),
         ),
         default='AUTO',
     )
@@ -447,19 +443,19 @@ class CGML_OT_facade_draw(Operator):
         )
         placement = PlacementRequest(position_uv=tuple(self.position_uv), source="manual_draw")
 
-        if is_door:
-            touches_ground = door_touches_ground(surface, placement, definition)
-            self.resolved_topology = (
-                "Ground notch (not yet implemented)" if touches_ground else "Floating (ring + fill)"
-            )
-        else:
-            self.resolved_topology = ""
-
         try:
             fill = place_semantic_element(definition, surface, placement)
         except (ValueError, RuntimeError, NotImplementedError) as e:
             self.report({'ERROR'}, str(e))
             return {'CANCELLED'}
+
+        if is_door:
+            self.resolved_topology = (
+                "Ground notch" if fill.get("cgml_authoring_topology") == "ground_notch"
+                else "Floating (ring + fill)"
+            )
+        else:
+            self.resolved_topology = ""
 
         self.report({'INFO'}, f"Placed {self.semantic_type} '{fill.name}' on '{surface.object_name}'")
         return {'FINISHED'}
