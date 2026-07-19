@@ -1057,6 +1057,16 @@ def _store_common_attributes(obj, feat_el):
         roof_type_el = feat_el.find(".//bldg:roofType", namespaces=NS)
         if roof_type_el is not None:
             obj["bldg:roofType"] = (roof_type_el.text or "").strip()
+
+        # bldg:class/function/usage - needed for BuildingInstallation and
+        # Building roundtrips via the verbatim block in the v2 exporter.
+        # The non-streaming path stores these explicitly in its own loop;
+        # _store_common_attributes is the equivalent hook for the streaming
+        # path so the two can't drift apart.
+        for _attr in ("class", "function", "usage"):
+            _val = feat_el.findtext(f".//bldg:{_attr}", namespaces=NS)
+            if _val and _val.strip():
+                obj[f"bldg:{_attr}"] = _val.strip()
     except (AttributeError, KeyError):
         pass
 

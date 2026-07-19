@@ -83,13 +83,7 @@ def parse_appearance_streaming(path: str, gml_path: str) -> Tuple[Dict, Dict, Di
 
     seen_parameterized_texture = 0
 
-    # Build gml:id lookup for polygon expansion (X3D materials may target MultiSurface/CompositeSurface/...)
-    id_lookup: Dict[str, object] = {}
     gml_id_attr = f"{{{NS['gml']}}}id"
-
-    # NOTE: We avoid a full first pass building an element lookup because it keeps
-    # references to the entire parsed tree and interacts poorly with elem.clear().
-    # For streaming texture import we mainly need ParameterizedTexture mappings.
 
     try:
         current_app_id: Optional[str] = None
@@ -108,6 +102,19 @@ def parse_appearance_streaming(path: str, gml_path: str) -> Tuple[Dict, Dict, Di
         current_tcl_rids: List[str] = []
         current_tcl_uvs: List[tuple[float, float]] = []
 
+        # State for current X3DMaterial scope. Captured incrementally at each
+        # child's own end-event (below), NOT re-scanned via elem.iter() at the
+        # X3DMaterial end-event: elem.clear() (bottom of this loop) already
+        # wiped each child's text/attributes by the time its parent's
+        # end-event fires, since children close before their parent in
+        # document order. The old _parse_x3d_material() helper relied on that
+        # post-hoc rescan and therefore always found empty diffuseColor/target
+        # children under real streaming - appearance ticket 08's full matrix
+        # certification caught this as "source materials used: 0" for every
+        # X3DMaterial-styled polygon in a real streamed CityGML 2 import.
+        current_x3d_diffuse: Optional[tuple] = None
+        current_x3d_targets: List[str] = []
+
         for _event, elem in ET.iterparse(path, events=("end",)):
             tag_ln = localname(elem.tag)
 
@@ -121,10 +128,32 @@ def parse_appearance_streaming(path: str, gml_path: str) -> Tuple[Dict, Dict, Di
                 if txt:
                     current_theme = txt
 
+            elif tag_ln == "diffuseColor":
+                txt = (elem.text or "").strip()
+                if txt:
+                    try:
+                        parts = [float(x) for x in txt.split()]
+                        current_x3d_diffuse = (
+                            tuple(max(0.0, min(1.0, v)) for v in parts[:3])
+                            if len(parts) >= 3 else (0.8, 0.8, 0.8)
+                        )
+                    except Exception:
+                        current_x3d_diffuse = (0.8, 0.8, 0.8)
+
             elif tag_ln == "X3DMaterial":
-                # Best-effort only: X3D may require full element lookup for expansion.
-                # We still parse direct targets; expanded targets require id_lookup.
-                _parse_x3d_material(elem, id_lookup, gml_id_attr, x3d_by_poly, poly_to_app, current_app_id)
+                # Targets/diffuseColor were captured incrementally above as
+                # their own end-events fired (see the state comment above) -
+                # both a ParameterizedTexture's <target> and an X3DMaterial's
+                # <target> share the generic "target" tag, distinguished only
+                # by parent (see the "target" branch below), so no leakage
+                # between the two scopes here.
+                if current_x3d_diffuse is not None:
+                    for tid in current_x3d_targets:
+                        x3d_by_poly[tid] = current_x3d_diffuse
+                        if current_app_id:
+                            poly_to_app.setdefault(tid, current_app_id)
+                current_x3d_diffuse = None
+                current_x3d_targets = []
 
             elif tag_ln == "imageURI":
                 # Capture imageURI when we're inside a ParameterizedTexture
@@ -134,15 +163,23 @@ def parse_appearance_streaming(path: str, gml_path: str) -> Tuple[Dict, Dict, Di
                     current_pt_image_uri = txt
 
             elif tag_ln == "target":
-                # CityGML2: <app:target uri="#...">
+                # CityGML2: <app:target uri="#...">. Both X3DMaterial and
+                # ParameterizedTexture carry a same-named <target> child;
+                # route by parent so an X3DMaterial's target never leaks into
+                # the ParameterizedTexture scope (or vice versa).
                 uri_attr = extract_uri_attr(elem)
                 href = extract_href(elem)
                 s = (href or uri_attr or (elem.text or "")).strip()
                 s = _norm_id(s)
                 if s:
-                    current_pt_targets.append(s)
-                    if current_app_id:
-                        poly_to_app.setdefault(s, current_app_id)
+                    parent = elem.getparent()
+                    parent_ln = localname(parent.tag) if parent is not None else ""
+                    if parent_ln == "X3DMaterial":
+                        current_x3d_targets.append(s)
+                    else:
+                        current_pt_targets.append(s)
+                        if current_app_id:
+                            poly_to_app.setdefault(s, current_app_id)
 
             elif tag_ln == "TexCoordList":
                 # Finalize any current TexCoordList-based mapping (UVs) if we have them.
@@ -207,68 +244,6 @@ def parse_appearance_streaming(path: str, gml_path: str) -> Tuple[Dict, Dict, Di
         return {}, {}, {}, {}, {}, {}
 
     return x3d_by_poly, ptex_by_ring, poly_to_image, ptex_by_poly, poly_to_app, theme_by_app
-
-
-def _parse_x3d_material(elem, id_lookup: Dict, gml_id_attr: str, out: Dict, poly_to_app: Dict, app_id: Optional[str]):
-
-    """Parse single X3DMaterial element."""
-    def ln(tag):
-        return tag.split("}")[-1] if isinstance(tag, str) and "}" in tag else tag
-    
-    # Read diffuseColor
-    diff = None
-    for c in elem.iter():
-        if isinstance(c.tag, str) and ln(c.tag) == "diffuseColor" and c.text and c.text.strip():
-            diff = c.text.strip()
-            break
-    
-    if not diff:
-        return
-    
-    try:
-        parts = [float(x) for x in diff.split()]
-        rgb = tuple(max(0.0, min(1.0, v)) for v in parts[:3]) if len(parts) >= 3 else (0.8, 0.8, 0.8)
-    except Exception:
-        rgb = (0.8, 0.8, 0.8)
-    
-    # Collect targets
-    targets = []
-    for t in elem.iter():
-        if not isinstance(t.tag, str):
-            continue
-        l = ln(t.tag)
-        if l not in ("target", "uri"):
-            continue
-        href = extract_href(t)
-        uri_attr = extract_uri_attr(t)
-        s = (href or uri_attr or (t.text or "")).strip()
-        if not s:
-            continue
-        s = _norm_id(s)
-        if s:
-            targets.append(s)
-    
-    # Expand targets to polygons
-    for tid in targets:
-        out[tid] = rgb
-        if app_id and tid:
-            poly_to_app.setdefault(tid, app_id)
-        
-        el = id_lookup.get(tid)
-        if el is None or not gml_id_attr:
-            continue
-        
-        # Expand to all child polygons
-        for poly in el.iter():
-            if not isinstance(poly.tag, str):
-                continue
-            if ln(poly.tag) not in ("Polygon", "Triangle", "Rectangle"):
-                continue
-            pgid = poly.get(gml_id_attr)
-            if pgid:
-                out[pgid] = rgb
-                if app_id and pgid:
-                    poly_to_app.setdefault(pgid, app_id)
 
 
 def _parse_parameterized_texture(elem, gml_path: str, ptex_by_ring: Dict, poly_to_image: Dict, ptex_by_poly: Dict, poly_to_app: Dict, app_id: Optional[str]):
