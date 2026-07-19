@@ -1,0 +1,396 @@
+# Blender Plugin: 3DCityDB / CityGML - Importer / Exporter
+# Author: Virtual City Systems
+# Year: 2026
+"""Headless facade-element placement kernel (facade-authoring ticket 01).
+
+The single, UI-agnostic authoring sink for LoD3 facade elements
+(``docs/adr/0004-...`` Decision 6/7/D10). ``place_semantic_element`` takes
+three explicit arguments and has **zero** dependency on Blender selection,
+Edit-Mode state, viewport raycast, modal-operator state, or the active
+area/region - every input is passed in. The interactive Draw/Stamp operators
+(later tickets) and a future deep-learning detector are all thin adapters that
+build these three arguments and call this function; a manually drawn, stamped,
+and machine-detected element are therefore structurally identical.
+
+Ticket 01 implements only the ``InteriorRingOpeningStrategy`` (a Window):
+
+- An Opening is two coincident sides (ADR 0004 D1): an **opening fill** (its own
+  object) plus a **wall interior ring** (a ``gml:interior`` face left in the host
+  wall mesh). Both are cut with Openings_Cutter's proven ring/UV/material
+  machinery (``create_joined_surfaces``); the fill face is then *moved* out into
+  its own object so the authored shape matches the imported/exploded shape
+  (``io/reader/semantic_explode.py``), and geometry still lives in exactly one
+  place.
+- Every identity is minted fresh (ADR 0004 D5) so the exporter's two dedup traps
+  (``io_v2/writer/exporter.py``: skip a shared mesh-data block; skip a reused
+  ``gml_polygon_id``) never swallow the instance.
+- A freshly minted **opening link** (ADR 0004 D2) is written to both the fill
+  object and the wall ring material. Ticket 01 only *stamps* it; making it the
+  authoritative export/sync pairing key is ticket 05. Until then the fill and
+  ring are coincident (Openings_Cutter's ``INTERIOR_OFFSET == 0``), so the
+  existing vertex-identity ring/opening sync check passes unchanged.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass, field
+
+import bmesh
+import bpy
+from mathutils import Vector
+
+from ..Openings_Cutter.Openings_Cutter import (
+    create_joined_surfaces,
+    detect_citygml_version_for_object,
+    opening_surface_type_for_version,
+    point_to_plane_basis,
+)
+
+
+# --------------------------------------------------------------------------
+# Explicit input contract (ADR 0004 D10). Every field is data - no bpy.context.
+# --------------------------------------------------------------------------
+@dataclass
+class SurfaceContext:
+    """The resolved target surface a placement lands on. Built by the resolver
+    (ticket 02) from a selected face, by a preset, or by a detector - never read
+    from the active selection inside the kernel."""
+
+    object_name: str            # host WallSurface/RoofSurface object
+    semantic_id: str            # that surface's gml_id
+    semantic_type: str          # WallSurface | RoofSurface | ...
+    building_id: str            # owning Building gml_id
+    face_indices: list[int]     # the host face(s) on that surface
+    origin_world: Vector        # min-uv corner of the surface frame
+    normal_world: Vector        # outward surface normal
+    horizontal_axis_world: Vector
+    vertical_axis_world: Vector
+    width: float                # surface extent along the horizontal axis (m)
+    height: float               # surface extent along the vertical axis (m)
+
+
+@dataclass
+class FacadeElementDefinition:
+    """The reusable, parametric description of an element - the template Draw,
+    Stamp, an asset preset, and a detector all resolve to (ADR 0004 D8)."""
+
+    semantic_type: str          # Window | Door | Balcony | Chimney
+    width: float
+    height: float
+    depth: float = 0.0
+    frame_thickness: float = 0.0
+    wall_offset: float = 0.0
+    generator_name: str = ""
+    source_object_name: str | None = None
+    door_touches_ground: bool | None = None   # None = auto (D3), ticket 06
+
+
+@dataclass
+class PlacementRequest:
+    """Where/how one placement lands on the surface, plus non-behavioral
+    provenance (ADR 0004 D10) recording origin only."""
+
+    position_uv: tuple[float, float] = (0.5, 0.5)   # fractional centre on the surface
+    size_override: tuple[float, float] | None = None
+    # provenance - records origin, never changes the authoring path
+    source: str = "manual_draw"   # manual_draw | semantic_stamp | asset_preset | deep_learning
+    model_name: str | None = None
+    model_version: str | None = None
+    confidence: float | None = None
+    extras: dict = field(default_factory=dict)
+
+
+# Object property carrying the authoritative fill<->ring pairing (ADR 0004 D2).
+OPENING_LINK_KEY = "cgml_opening_link"
+
+_SOURCE_ELEMENT_TEMPLATES = {
+    "2.0": "bldg:opening/bldg:{type}",
+    "3.0": "con:fillingSurface/con:{type}",
+}
+
+
+# --------------------------------------------------------------------------
+# Public API
+# --------------------------------------------------------------------------
+def place_semantic_element(
+    definition: FacadeElementDefinition,
+    surface: SurfaceContext,
+    placement: PlacementRequest,
+) -> bpy.types.Object:
+    """Sole headless authoring sink. Dispatches per element kind to a strategy
+    and returns the created element object (the opening fill, for a Window).
+
+    Ticket 01 supports only Window (interior-ring opening); Door/Balcony/Chimney
+    strategies land in later tickets.
+    """
+    kind = (definition.semantic_type or "").strip().lower()
+    if kind == "window":
+        return _place_interior_ring_opening(definition, surface, placement)
+    raise NotImplementedError(
+        f"place_semantic_element: '{definition.semantic_type}' is not implemented "
+        "in ticket 01 (only Window / interior-ring opening)."
+    )
+
+
+# --------------------------------------------------------------------------
+# InteriorRingOpeningStrategy (Window)
+# --------------------------------------------------------------------------
+def _place_interior_ring_opening(
+    definition: FacadeElementDefinition,
+    surface: SurfaceContext,
+    placement: PlacementRequest,
+) -> bpy.types.Object:
+    wall = bpy.data.objects.get(surface.object_name)
+    if wall is None or wall.type != "MESH":
+        raise ValueError(f"SurfaceContext.object_name {surface.object_name!r} is not a mesh object")
+    if not surface.face_indices:
+        raise ValueError("SurfaceContext.face_indices is empty - no host face to cut into")
+
+    face_index = surface.face_indices[0]
+    src_material, uv_json, uv_map_name, world_normal = _source_face_info(wall, face_index)
+    if src_material is None:
+        raise ValueError("host face carries no material - cannot resolve surface ids/UVs")
+
+    corners = _rect_corners_world(surface, definition, placement)
+
+    version = detect_citygml_version_for_object(wall)
+    schema_version = str(wall.get("cgml_schema_version") or ("2.0" if version == "2.0" else "3.0"))
+
+    # Cut the coincident exterior fill + interior ring into the wall with the
+    # existing, proven machinery. Because INTERIOR_OFFSET == 0 the two faces
+    # share an outline, so the vertex-identity sync check will pass once the
+    # fill lives in its own object.
+    faces_before = len(wall.data.polygons)
+    create_joined_surfaces(
+        obj=wall,
+        world_corners=corners,
+        opening_type="Window",
+        plane_normal=world_normal,
+        source_material=src_material,
+        uv_mapping_json=uv_json,
+        source_uv_map_name=uv_map_name,
+        source_face_index=face_index,
+        generate_interior=True,
+    )
+    new_face_indices = list(range(faces_before, len(wall.data.polygons)))
+    ext_face_index, int_face_index = _classify_new_faces(wall, new_face_indices)
+    if ext_face_index is None or int_face_index is None:
+        raise RuntimeError(
+            "expected create_joined_surfaces to add one exterior fill + one interior ring "
+            f"face, got {len(new_face_indices)} new face(s)"
+        )
+
+    link = f"OPENINGLINK_{uuid.uuid4().hex}"
+
+    # Stamp the opening link on the interior-ring material (survives face
+    # re-indexing when the fill face is removed below) and grab the exterior
+    # fill material's ids before we move the face out.
+    ring_mat = wall.data.materials[wall.data.polygons[int_face_index].material_index]
+    ring_mat[OPENING_LINK_KEY] = link
+
+    ext_mat = wall.data.materials[wall.data.polygons[ext_face_index].material_index]
+    ext_mat[OPENING_LINK_KEY] = link
+    opening_gml_id = str(ext_mat.get("con_surface_id") or "").strip() or f"ID_{uuid.uuid4().hex}"
+    filling_parent = str(ext_mat.get("filling_parent_surface_id") or wall.get("gml_id") or "").strip()
+
+    # Move the exterior fill face into its own object (its own mesh-data block,
+    # no linked duplicate), then delete it from the wall so geometry lives in
+    # exactly one place. The interior ring stays behind on the wall.
+    fill = _extract_single_face_object(
+        wall,
+        ext_face_index,
+        name=_fill_object_name(opening_gml_id, schema_version),
+    )
+    _delete_wall_face(wall, ext_face_index)
+
+    opening_surface_type = opening_surface_type_for_version("Window", version)
+    fill["cgml3_feature"] = opening_surface_type
+    fill["gml_id"] = opening_gml_id
+    fill["structure_part"] = "opening"
+    fill["cgml_schema_version"] = schema_version
+    fill["cgml_source_element"] = _SOURCE_ELEMENT_TEMPLATES.get(
+        "2.0" if version == "2.0" else "3.0", _SOURCE_ELEMENT_TEMPLATES["3.0"]
+    ).format(type=opening_surface_type)
+    if filling_parent:
+        fill["filling_parent_surface_id"] = filling_parent
+        fill["opening_surface_id"] = filling_parent
+    fill[OPENING_LINK_KEY] = link
+
+    # Provenance (D10) - records origin only.
+    fill["cgml_source"] = placement.source
+    if placement.model_name:
+        fill["cgml_model_name"] = placement.model_name
+    if placement.model_version:
+        fill["cgml_model_version"] = placement.model_version
+    if placement.confidence is not None:
+        fill["cgml_confidence"] = float(placement.confidence)
+
+    # Link into the wall's collection and parent under the WallSurface via the
+    # opening relation (outliner nesting mirrors the CityGML opening hierarchy).
+    for coll in wall.users_collection:
+        coll.objects.link(fill)
+        break
+    else:
+        bpy.context.scene.collection.objects.link(fill)
+    fill.parent = wall
+    fill.matrix_world = wall.matrix_world.copy()
+
+    return fill
+
+
+# --------------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------------
+def _source_face_info(wall, face_index):
+    """Selection-free analogue of Openings_Cutter.get_selected_face_info: read a
+    host face's material, active UV map, outward normal, and a source UV mapping
+    directly from object-mode mesh data for the given face index."""
+    mesh = wall.data
+    if not (0 <= face_index < len(mesh.polygons)):
+        raise ValueError(f"face_index {face_index} out of range for {wall.name!r}")
+    poly = mesh.polygons[face_index]
+
+    mw = wall.matrix_world
+    world_normal = (mw.to_3x3() @ poly.normal).normalized()
+
+    material = None
+    if 0 <= poly.material_index < len(mesh.materials):
+        material = mesh.materials[poly.material_index]
+
+    uv_layer = mesh.uv_layers.active
+    uv_map_name = uv_layer.name if uv_layer is not None else ""
+
+    world_points = [mw @ mesh.vertices[vi].co.copy() for vi in poly.vertices]
+    origin = world_points[0]
+    axis_u = (world_points[1] - world_points[0]).normalized()
+    axis_v = world_normal.cross(axis_u).normalized()
+
+    source_points_2d = []
+    for wp in world_points:
+        p2 = point_to_plane_basis(wp, origin, axis_u, axis_v)
+        source_points_2d.append([p2.x, p2.y])
+
+    if uv_layer is not None:
+        source_uvs = [
+            [uv_layer.data[li].uv.x, uv_layer.data[li].uv.y] for li in poly.loop_indices
+        ]
+    else:
+        xs = [p[0] for p in source_points_2d]
+        ys = [p[1] for p in source_points_2d]
+        dx = max(max(xs) - min(xs), 1e-9)
+        dy = max(max(ys) - min(ys), 1e-9)
+        source_uvs = [[(p[0] - min(xs)) / dx, (p[1] - min(ys)) / dy] for p in source_points_2d]
+
+    uv_mapping = {
+        "origin": [origin.x, origin.y, origin.z],
+        "axis_u": [axis_u.x, axis_u.y, axis_u.z],
+        "axis_v": [axis_v.x, axis_v.y, axis_v.z],
+        "source_points_2d": source_points_2d,
+        "source_uvs": source_uvs,
+    }
+    return material, json.dumps(uv_mapping), uv_map_name, world_normal
+
+
+def _rect_corners_world(surface: SurfaceContext, definition, placement) -> list:
+    """Four world-space corners of the element rectangle, centred at the
+    placement's fractional UV position on the surface frame."""
+    h_axis = Vector(surface.horizontal_axis_world).normalized()
+    v_axis = Vector(surface.vertical_axis_world).normalized()
+    origin = Vector(surface.origin_world)
+
+    u, v = placement.position_uv
+    centre = origin + h_axis * (u * surface.width) + v_axis * (v * surface.height)
+
+    if placement.size_override is not None:
+        elem_w, elem_h = placement.size_override
+    else:
+        elem_w, elem_h = definition.width, definition.height
+    half_w, half_h = elem_w / 2.0, elem_h / 2.0
+
+    return [
+        centre + h_axis * half_w + v_axis * half_h,
+        centre - h_axis * half_w + v_axis * half_h,
+        centre - h_axis * half_w - v_axis * half_h,
+        centre + h_axis * half_w - v_axis * half_h,
+    ]
+
+
+def _classify_new_faces(wall, new_face_indices):
+    """Return ``(exterior_fill_face_index, interior_ring_face_index)`` among the
+    faces just added by create_joined_surfaces, told apart by their material's
+    ``Interior`` flag (ring True, fill False)."""
+    ext_idx = int_idx = None
+    for fi in new_face_indices:
+        poly = wall.data.polygons[fi]
+        mat = wall.data.materials[poly.material_index] if 0 <= poly.material_index < len(wall.data.materials) else None
+        if mat is None:
+            continue
+        if mat.get("Interior"):
+            int_idx = fi
+        else:
+            ext_idx = fi
+    return ext_idx, int_idx
+
+
+def _extract_single_face_object(source_obj, face_index, name):
+    """A new, unlinked object holding only ``face_index`` of ``source_obj``'s
+    mesh - its own mesh-data block (copy, never a linked duplicate), with the
+    material slots compacted to just the ones the kept face uses (ADR 0004 D5).
+    Mirrors ``io/reader/semantic_explode._extract_face_subset`` for one face."""
+    new_mesh = source_obj.data.copy()
+    new_mesh.name = name
+
+    bm = bmesh.new()
+    bm.from_mesh(new_mesh)
+    faces = list(bm.faces)
+    to_delete = [f for i, f in enumerate(faces) if i != face_index]
+    bmesh.ops.delete(bm, geom=to_delete, context="FACES")
+    bm.to_mesh(new_mesh)
+    bm.free()
+    new_mesh.update()
+
+    _compact_material_slots(new_mesh)
+
+    new_obj = bpy.data.objects.new(name, new_mesh)
+    new_obj.matrix_world = source_obj.matrix_world.copy()
+    return new_obj
+
+
+def _delete_wall_face(wall, face_index):
+    """Remove one face (the moved-out fill) from the wall mesh; the interior
+    ring and every original face stay."""
+    mesh = wall.data
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bm.faces.ensure_lookup_table()
+    faces = list(bm.faces)
+    if 0 <= face_index < len(faces):
+        bmesh.ops.delete(bm, geom=[faces[face_index]], context="FACES")
+    bm.to_mesh(mesh)
+    bm.free()
+    mesh.update()
+
+
+def _compact_material_slots(mesh):
+    """Drop material slots the (face-pruned) mesh no longer uses, remapping
+    ``polygon.material_index``. Same rule as semantic_explode: export reads
+    per-polygon ids off the material a face's index points at, so the remap must
+    be exact."""
+    original_indices = [p.material_index for p in mesh.polygons]
+    used = sorted(set(original_indices))
+    if not used:
+        return
+    remap = {old: new for new, old in enumerate(used)}
+    kept = [mesh.materials[i] for i in used]
+    mesh.materials.clear()
+    for m in kept:
+        mesh.materials.append(m)
+    for p, orig_idx in zip(mesh.polygons, original_indices):
+        p.material_index = remap[orig_idx]
+
+
+def _fill_object_name(opening_gml_id, schema_version):
+    base = opening_gml_id or uuid.uuid4().hex
+    return f"WindowSurface_{base}"[:63]
