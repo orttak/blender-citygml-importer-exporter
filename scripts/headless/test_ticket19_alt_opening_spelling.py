@@ -105,13 +105,23 @@ def main():
         assert o.get("gml_id"), f"{o.name}: missing gml_id"
     print("[PASS] every con:filling opening carries structure_part=opening and parents to the WallSurface")
 
-    # No face duplicated or lost by the explode.
-    got_faces = total_faces(objs)
+    # No face duplicated or lost by the explode - modulo window-door-upload
+    # ticket 02, which turns this fixture's flat (single-polygon) Window and
+    # Door into 4 cm solid prisms, deliberately adding faces to those two
+    # objects. Back those additions out before comparing.
+    synthetic_extra_faces = sum(
+        len(o.data.polygons) - 1 for o in objs
+        if o.type == 'MESH' and o.get("cgml_synthetic_opening_depth")
+    )
+    got_faces = total_faces(objs) - synthetic_extra_faces
     assert got_faces == baseline_faces, (
         f"total face count changed ({baseline_faces} -> {got_faces}) - "
         "a face was duplicated or lost exploding the con:filling openings"
     )
-    print(f"[PASS] total face count unchanged ({got_faces}) - no duplication, no loss")
+    print(
+        f"[PASS] total face count unchanged ({got_faces}, "
+        f"{synthetic_extra_faces} synthetic-opening-depth faces excluded) - no duplication, no loss"
+    )
 
     print("\n[ALL PASS] ticket 19: con:filling/con:Window spelling is genuinely covered")
 

@@ -216,12 +216,21 @@ def run_railway(version, gml, out_dir):
     export_counts = counts(export_path)
     exported_ids = gml_ids(export_path, feature_level_only=True)
 
+    # window-door-upload ticket 02: CityGML 3 non-streaming import turns this
+    # fixture's one genuinely flat (single-polygon) Door into a 4 cm solid
+    # prism, adding 6 gml:Polygon elements on export that the input file
+    # never had. CityGML 2 (io_v2/reader) isn't wired up yet (ticket 03), so
+    # its Polygon count must still match the input exactly.
+    expected_polygon_count = input_counts.get("Polygon")
+    if version == "3.0":
+        expected_polygon_count = (expected_polygon_count or 0) + 6
     check(version, "export_counts_match_input",
           export_counts.get(wall_key) == 9
           and export_counts.get(win_key if version == "3.0" else "Window") == 15
           and export_counts.get(door_key if version == "3.0" else "Door") == 6
-          and export_counts.get("Polygon") == input_counts.get("Polygon"),
-          f"export_counts={ {k: export_counts.get(k) for k in (wall_key, win_key, door_key, 'Polygon')} }")
+          and export_counts.get("Polygon") == expected_polygon_count,
+          f"export_counts={ {k: export_counts.get(k) for k in (wall_key, win_key, door_key, 'Polygon')} } "
+          f"expected_polygon={expected_polygon_count}")
 
     check(version, "gml_id_preservation",
           orig_ids.issubset(exported_ids),
@@ -343,10 +352,16 @@ def run_appearance(version, gml, out_dir):
                 return True
         return False
 
-    window_has_color = len(windows) >= 1 and has_source_color(windows[0], (0.1, 0.2, 0.8))
+    # window-door-upload ticket 02: a flat CityGML 3 Window now unconditionally
+    # gets the amber authored-glass colour instead of showing its own source
+    # X3DMaterial - overriding this fixture's blue (0.1, 0.2, 0.8) is the
+    # ticket's own explicit, intended behavior. CityGML 2 isn't wired up yet
+    # (ticket 03), so its Window still shows its real source colour.
+    window_expect_rgb = (0.85, 0.55, 0.20) if version == "3.0" else (0.1, 0.2, 0.8)
+    window_has_color = len(windows) >= 1 and has_source_color(windows[0], window_expect_rgb)
     check(version, "10_window_source_appearance",
           window_has_color,
-          f"window_count={len(windows)} source_color_matched={window_has_color}")
+          f"window_count={len(windows)} source_color_matched={window_has_color} expect_rgb={window_expect_rgb}")
 
     balcony_has_color = balcony is not None and has_source_color(balcony, (0.8, 0.6, 0.1))
     check(version, "11_balcony_source_appearance",

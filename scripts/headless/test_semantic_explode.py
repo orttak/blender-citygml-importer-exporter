@@ -114,13 +114,23 @@ def check_flag_on(gml, expected_total_faces):
 
     # No face duplicated or lost: every mesh face has a unique (object, poly-loop-key)
     # identity, and the grand total across every MESH object is unchanged from the
-    # flag-off baseline (same faces, just redistributed across more objects).
-    got_total = total_faces(objs)
+    # flag-off baseline (same faces, just redistributed across more objects) - modulo
+    # window-door-upload ticket 02, which turns any flat (single-polygon) Window/Door
+    # into a 4 cm solid prism, deliberately adding faces to that one object. Back those
+    # additions out before comparing so this stays a real "no duplication, no loss" check.
+    synthetic_extra_faces = sum(
+        len(o.data.polygons) - 1 for o in objs
+        if o.type == 'MESH' and o.get("cgml_synthetic_opening_depth")
+    )
+    got_total = total_faces(objs) - synthetic_extra_faces
     assert got_total == expected_total_faces, (
         f"flag on: total face count changed ({expected_total_faces} -> {got_total}) "
         "- a face was duplicated or lost during explode"
     )
-    print(f"[PASS] flag on: total face count unchanged ({got_total}) - no duplication, no loss")
+    print(
+        f"[PASS] flag on: total face count unchanged ({got_total}, "
+        f"{synthetic_extra_faces} synthetic-opening-depth faces excluded) - no duplication, no loss"
+    )
 
     for surfaces_key in ("WallSurface", "RoofSurface", "GroundSurface"):
         for o in by_feature.get(surfaces_key, []):

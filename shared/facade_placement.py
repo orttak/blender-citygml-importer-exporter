@@ -12,7 +12,10 @@ area/region - every input is passed in. The interactive Draw/Stamp operators
 build these three arguments and call this function; a manually drawn, stamped,
 and machine-detected element are therefore structurally identical.
 
-Ticket 01 implements only the ``InteriorRingOpeningStrategy`` (a Window):
+Ticket 01 implements the ``InteriorRingOpeningStrategy`` for a Window;
+facade-authoring ticket 06 reuses it verbatim for a *floating* Door (one
+that doesn't reach the wall's lower edge - a ground-touching Door instead
+needs the ``ExteriorNotchStrategy``, not yet implemented):
 
 - An Opening has a **wall interior ring** (a ``gml:interior`` face left on the
   host plane) and an **opening fill** in its own object. Both are cut with
@@ -45,6 +48,7 @@ from ..Openings_Cutter.Openings_Cutter import (
 )
 from .object_helpers import face_material
 from .ring_opening_sync import OPENING_LINK_KEY
+from .semantic_appearance import SEMANTIC_PALETTE
 
 
 # --------------------------------------------------------------------------
@@ -69,6 +73,23 @@ class SurfaceContext:
     height: float               # surface extent along the vertical axis (m)
 
 
+
+# Authoring default depth for a freshly extruded Window/Door fill (facade-
+# authoring ticket 01). window-door-upload ticket 02 reuses this same value
+# (and the ``_make_centered_prism`` primitive it feeds) as the synthetic
+# default applied to flat imported openings - see
+# ``apply_synthetic_opening_depth`` below.
+DEFAULT_WINDOW_DEPTH = 0.04
+
+# How close a door's bottom edge must be to the host surface's own bottom
+# edge (v=0 in the surface frame) to count as "reaches the wall's lower
+# edge" (ADR 0004 D3). Deliberately the same value as
+# ``ring_opening_sync.RING_OPENING_SYNC_TOLERANCE_M`` (1 cm - absorbs float
+# round-trip noise without absorbing a real placement choice), kept as its
+# own named constant since the two tolerances answer different questions.
+DOOR_GROUND_TOLERANCE_M = 0.01
+
+
 @dataclass
 class FacadeElementDefinition:
     """The reusable, parametric description of an element - the template Draw,
@@ -77,10 +98,10 @@ class FacadeElementDefinition:
     semantic_type: str          # Window | Door | Balcony | Chimney
     width: float
     height: float
-    # Newly authored Windows are a shallow, centred solid by default.  This
-    # is deliberately an authoring default: imported meshes never pass through
-    # this definition and therefore retain their source recess/depth.
-    depth: float = 0.04
+    # Newly authored Windows/Doors are a shallow, centred solid by default.
+    # This is deliberately an authoring default: imported meshes never pass
+    # through this definition and therefore retain their source recess/depth.
+    depth: float = DEFAULT_WINDOW_DEPTH
     frame_thickness: float = 0.0
     wall_offset: float = 0.0
     generator_name: str = ""
@@ -160,10 +181,44 @@ def place_semantic_element(
     kind = (definition.semantic_type or "").strip().lower()
     if kind == "window":
         return _place_interior_ring_opening(definition, surface, placement)
+    if kind == "door":
+        if door_touches_ground(surface, placement, definition):
+            raise NotImplementedError(
+                "place_semantic_element: this Door reaches the wall's lower "
+                "edge, which needs the ExteriorNotchStrategy (facade-authoring "
+                "ticket 06 follow-up) - not yet implemented. Pass "
+                "FacadeElementDefinition(door_touches_ground=False) to force "
+                "the floating (ring + fill) topology instead."
+            )
+        return _place_interior_ring_opening(definition, surface, placement)
     raise NotImplementedError(
         f"place_semantic_element: '{definition.semantic_type}' is not implemented "
-        "in ticket 01 (only Window / interior-ring opening)."
+        "(only Window and Door / interior-ring opening)."
     )
+
+
+def door_touches_ground(
+    surface: SurfaceContext,
+    placement: PlacementRequest,
+    definition: FacadeElementDefinition,
+) -> bool:
+    """The ADR 0004 D3 ground-vs-floating classifier for a Door: True if its
+    bottom edge sits within ``DOOR_GROUND_TOLERANCE_M`` of the host surface's
+    own bottom edge (v=0 in the surface frame). ``definition.door_touches_ground``
+    is the explicit user override (ticket 06) and always wins when set.
+
+    Pure UV-frame arithmetic over the three plain-data arguments - no mesh,
+    no ``bpy.context`` - so it is exercised directly by the headless test
+    alongside ``place_semantic_element`` itself."""
+    if definition.door_touches_ground is not None:
+        return definition.door_touches_ground
+    _u, v = placement.position_uv
+    if placement.size_override is not None:
+        _elem_w, elem_h = placement.size_override
+    else:
+        elem_h = definition.height
+    bottom_v = v * surface.height - elem_h / 2.0
+    return bottom_v <= DOOR_GROUND_TOLERANCE_M
 
 
 def _source_window_axes(source_object) -> tuple[Vector, Vector, Vector]:
@@ -264,6 +319,9 @@ def _place_interior_ring_opening(
     if original_mode == 'EDIT':
         bpy.ops.object.mode_set(mode='OBJECT')
 
+    kind = (definition.semantic_type or "").strip().lower()
+    canonical_type = "Window" if kind == "window" else "Door"
+
     face_index = surface.face_indices[0]
     src_material, uv_json, uv_map_name, world_normal = _source_face_info(wall, face_index)
     if src_material is None:
@@ -276,12 +334,12 @@ def _place_interior_ring_opening(
 
     # Cut the planar exterior fill + interior ring into the wall with the
     # existing, proven machinery. The ring deliberately remains on this plane;
-    # the extracted new Window is made solid below.
+    # the extracted new Window/floating-Door is made solid below.
     faces_before = len(wall.data.polygons)
     create_joined_surfaces(
         obj=wall,
         world_corners=corners,
-        opening_type="Window",
+        opening_type=canonical_type,
         plane_normal=world_normal,
         source_material=src_material,
         uv_mapping_json=uv_json,
@@ -315,19 +373,23 @@ def _place_interior_ring_opening(
     fill = _extract_single_face_object(
         wall,
         ext_face_index,
-        name=_fill_object_name(opening_gml_id, schema_version),
+        name=_fill_object_name(opening_gml_id, schema_version, canonical_type),
     )
     _delete_wall_face(wall, ext_face_index)
 
     # The cutter material carries the newly minted CityGML identities, but it
-    # began as a copy of the host wall material. Replace it on the new Window
-    # only with a dedicated viewport-glass material; imported materials and the
-    # wall/ring material are never changed.
-    _assign_authored_window_glass(fill)
+    # began as a copy of the host wall material. Replace it on the new element
+    # only with a dedicated viewport material (Window: glass; Door: its own
+    # opaque semantic-palette colour); imported materials and the wall/ring
+    # material are never changed.
+    if canonical_type == "Window":
+        _assign_authored_window_glass(fill)
+    else:
+        _assign_authored_door_material(fill)
 
     # The wall's interior ring stays exactly on the host plane.  Only the new
-    # Window fill is made solid, symmetrically about that plane: this retains
-    # the ring as the export/sync reference while giving authored windows a
+    # fill is made solid, symmetrically about that plane: this retains the
+    # ring as the export/sync reference while giving authored elements a
     # visible, physical 4 cm default depth.
     _make_centered_prism(fill, world_normal, definition.depth)
 
@@ -345,7 +407,7 @@ def _place_interior_ring_opening(
             fill, source_object, surface, placement.position_uv,
         )
 
-    opening_surface_type = opening_surface_type_for_version("Window", version)
+    opening_surface_type = opening_surface_type_for_version(canonical_type, version)
     fill["cgml3_feature"] = opening_surface_type
     fill["gml_id"] = opening_gml_id
     fill["structure_part"] = "opening"
@@ -358,7 +420,7 @@ def _place_interior_ring_opening(
         fill["opening_surface_id"] = filling_parent
         fill["cgml_parent_id"] = filling_parent
     fill[OPENING_LINK_KEY] = link
-    fill["semantic_type"] = "Window"
+    fill["semantic_type"] = canonical_type
 
     if definition.source_object_name:
         _remint_stamp_material_identities(fill.data, opening_gml_id, filling_parent)
@@ -666,7 +728,8 @@ def _classify_new_faces(wall, new_face_indices):
 
 
 # Newly authored Windows use a dedicated warm amber viewport-glass colour;
-# Doors deliberately retain their independent semantic material policy.
+# Doors deliberately retain their independent semantic material policy (see
+# ``_assign_authored_door_material`` below) instead of sharing this look.
 _AUTHORED_WINDOW_GLASS_RGBA = (0.85, 0.55, 0.20, 0.65)
 _AUTHORED_WINDOW_GLASS_ROUGHNESS = 0.15
 _AUTHORED_WINDOW_GLASS_TRANSMISSION = 0.20
@@ -726,6 +789,45 @@ def _assign_authored_window_glass(fill) -> None:
         glass.blend_method = 'BLEND'
         if hasattr(glass, "shadow_method"):
             glass.shadow_method = 'HASHED'
+
+
+_AUTHORED_DOOR_ROUGHNESS = 0.6
+
+
+def _assign_authored_door_material(fill) -> None:
+    """Give one newly-authored floating Door its independent semantic
+    material policy (module docstring above): an opaque colour straight from
+    ``SEMANTIC_PALETTE["Door"]`` - the same colour the importer's fallback
+    appearance resolver uses - rather than a bespoke look like Window's
+    glass. No transmission/backface tuning: a door is not translucent.
+    """
+    mesh = fill.data
+    source = mesh.materials[0] if mesh.materials else None
+    door_mat = bpy.data.materials.new("CGML_Authored_Door")
+    if source is not None:
+        for key in source.keys():
+            door_mat[key] = source[key]
+    if mesh.materials:
+        mesh.materials[0] = door_mat
+    else:
+        mesh.materials.append(door_mat)
+
+    rgba = SEMANTIC_PALETTE["Door"].color
+    door_mat.diffuse_color = rgba
+    door_mat.use_nodes = True
+    door_mat["x3d_diffuseColor_r"] = rgba[0]
+    door_mat["x3d_diffuseColor_g"] = rgba[1]
+    door_mat["x3d_diffuseColor_b"] = rgba[2]
+
+    nodes = door_mat.node_tree.nodes
+    links = door_mat.node_tree.links
+    nodes.clear()
+    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+    output = nodes.new("ShaderNodeOutputMaterial")
+    links.new(bsdf.outputs["BSDF"], output.inputs["Surface"])
+    bsdf.inputs["Base Color"].default_value = rgba
+    bsdf.inputs["Alpha"].default_value = 1.0
+    bsdf.inputs["Roughness"].default_value = _AUTHORED_DOOR_ROUGHNESS
 
 
 def _set_principled_input(node, names, value) -> None:
@@ -788,6 +890,69 @@ def _make_centered_prism(fill, world_normal, depth: float) -> None:
     mesh.update()
 
 
+# Marks an opening object that received a fabricated depth rather than one
+# encoded by its source file (window-door-upload ticket 02). Load-bearing for
+# export: without this marker, a flat-turned-solid opening round-trips through
+# the exporter indistinguishably from a real volumetric source opening.
+SYNTHETIC_OPENING_DEPTH_KEY = "cgml_synthetic_opening_depth"
+
+
+def apply_synthetic_opening_depth(fill, world_normal, semantic_type: str) -> bool:
+    """Give one imported, still-flat Window/Door opening the same 4 cm
+    centred-prism depth authored openings get (window-door-upload ticket 02).
+
+    ``fill`` must carry exactly one polygon - the shape a CityGML LoD3
+    opening almost always arrives in. Whether the source already encodes
+    real volumetric depth is never checked (see the plan's Out of Scope);
+    but an opening that already owns more than one face (e.g. its own
+    interior/frame ring) is left untouched - reusing ``_make_centered_prism``
+    on it would silently discard those extra faces, which is not "flat" in
+    the sense this function assumes. Returns whether the depth was applied.
+    """
+    mesh = fill.data
+    if mesh is None or len(mesh.polygons) != 1:
+        return False
+    # Glass must be assigned before prism-ification, matching the authored
+    # (Draw Window) call order: _make_centered_prism copies whatever sits in
+    # materials[0] onto the prism's other 5 faces, so assigning glass first
+    # is what makes every face of the solid come out amber instead of just
+    # the original face, leaving the other 5 the old source colour.
+    if semantic_type.strip().lower() in ("window", "windowsurface"):
+        _assign_authored_window_glass(fill)
+    _make_centered_prism(fill, world_normal, DEFAULT_WINDOW_DEPTH)
+    fill[SYNTHETIC_OPENING_DEPTH_KEY] = True
+    _mark_prism_as_multisurface(mesh)
+    return True
+
+
+def _mark_prism_as_multisurface(mesh) -> None:
+    """A freshly prism-ified opening (``_make_centered_prism``) always ends up
+    with more than one face sharing one ``con_surface_id``. The exporter
+    (``io/writer/exporter.py``) only groups such faces into a single
+    Window/DoorSurface's ``gml:MultiSurface`` when every one of them carries
+    ``is_multisurface_member = True`` and the same ``gml_multisurface_id`` -
+    a genuinely single-polygon imported opening's material never needed that
+    flag, so it must be set here now that the prism gave it siblings.
+    Otherwise each face is exported as its own same-gml:id-colliding
+    Window/DoorSurface, disambiguated with a ``_2``/``_3``/... suffix.
+
+    Each of the prism's extra faces is also stamped with its own fresh
+    ``gml_ring_id`` (``_make_centered_prism`` mints a distinct
+    ``gml_polygon_id`` per face but leaves the copied ``gml_ring_id``
+    identical across all of them) - a duplicate ring id across sibling
+    polygons makes the exporter's own dedup guard discard and regenerate
+    every one of them, which breaks id-preservation on round-trip.
+    """
+    if not mesh.materials:
+        return
+    ms_id = mesh.materials[0].get("gml_multisurface_id") or f"ID_{uuid.uuid4().hex}"
+    for mat in mesh.materials:
+        mat["gml_multisurface_id"] = ms_id
+        mat["is_multisurface_member"] = True
+    for mat in mesh.materials[1:]:
+        mat["gml_ring_id"] = f"{mat.get('gml_polygon_id')}_0_"
+
+
 def _extract_single_face_object(source_obj, face_index, name):
     """A new, unlinked object holding only ``face_index`` of ``source_obj``'s
     mesh - its own mesh-data block (copy, never a linked duplicate), with the
@@ -845,6 +1010,6 @@ def _compact_material_slots(mesh):
         p.material_index = remap[orig_idx]
 
 
-def _fill_object_name(opening_gml_id, schema_version):
+def _fill_object_name(opening_gml_id, schema_version, canonical_type="Window"):
     base = opening_gml_id or uuid.uuid4().hex
-    return f"WindowSurface_{base}"[:63]
+    return f"{canonical_type}Surface_{base}"[:63]

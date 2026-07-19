@@ -2756,7 +2756,28 @@ def import_citygml3_into_blender(path: str, context, *, import_appearance: bool 
                 use_semantic_objects = False
             if use_semantic_objects:
                 from .semantic_explode import explode_building_into_semantic_objects
-                explode_building_into_semantic_objects(obj, _target_coll)
+                exploded = explode_building_into_semantic_objects(obj, _target_coll)
+                if exploded:
+                    # window-door-upload ticket 02: every flat (single-polygon)
+                    # Window/Door opening the explode above just produced gets
+                    # a synthetic 4 cm depth, unconditionally - LoD3 sources
+                    # are not expected to encode real volumetric depth (see
+                    # the plan's Out of Scope). An opening that already owns
+                    # more than one face (e.g. its own interior/frame ring)
+                    # is left untouched by the shared helper itself.
+                    from ...shared.facade_placement import apply_synthetic_opening_depth
+                    for _opening_obj in obj.children_recursive:
+                        if _opening_obj.type != 'MESH' or _opening_obj.get("structure_part") != "opening":
+                            continue
+                        _opening_mesh = _opening_obj.data
+                        if _opening_mesh is None or not _opening_mesh.polygons:
+                            continue
+                        _world_normal = (
+                            _opening_obj.matrix_world.to_3x3() @ _opening_mesh.polygons[0].normal
+                        ).normalized()
+                        apply_synthetic_opening_depth(
+                            _opening_obj, _world_normal, str(_opening_obj.get("cgml3_feature") or "")
+                        )
 
         # Store implicit LoD level if available (for export roundtrip)
         if is_implicit_instance and implicit_lod_level is not None:

@@ -33,9 +33,17 @@ EXPECTED_BASELINE = {
     "WindowSurface": 15,
     "DoorSurface": 6,
     "BuildingInstallation": 2,
-    "Polygon": 186,
+    # window-door-upload ticket 02 turns this fixture's one genuinely flat
+    # (single-polygon) Door into a 4 cm solid prism (+6 faces -> +6
+    # gml:Polygon elements): 186 -> 192. Legacy (flag off) stays 186 - see
+    # the "legacy vs semantic" loop below, which excludes Polygon for the
+    # same reason.
+    "Polygon": 192,
     "cityObjectMember": 1,
 }
+# Polygon count is expected to diverge between legacy and semantic export
+# now that ticket 02 adds synthetic depth only on the semantic-object path.
+_LEGACY_VS_SEMANTIC_EXEMPT = {"Polygon"}
 
 
 def args():
@@ -112,6 +120,9 @@ def main():
     print("\n[test] === CHECK: semantic export matches legacy export (no regression) ===")
     for k in EXPECTED_BASELINE:
         a_, b_ = legacy_counts.get(k, 0), semantic_counts.get(k, 0)
+        if k in _LEGACY_VS_SEMANTIC_EXEMPT:
+            print(f"  [SKIP] {k}: legacy={a_} semantic={b_} (exempt - see EXPECTED_BASELINE comment)")
+            continue
         status = "OK" if a_ == b_ else "FAIL"
         if a_ != b_:
             ok = False

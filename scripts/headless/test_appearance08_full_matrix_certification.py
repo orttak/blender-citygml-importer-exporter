@@ -145,6 +145,12 @@ def snapshot():
     for obj in mesh_objects():
         obj_feature = obj.get("cgml3_feature")
         obj_semantic = obj.get("cgml_semantic_type")
+        # window-door-upload ticket 02: a flat CityGML 3 non-streaming Window/
+        # Door gets a fabricated 4 cm prism + amber Window colour that no
+        # other schema-version/streaming/flag combination produces for the
+        # same source file - deliberately, not a bug. Flagged so the AC1
+        # cross-cell "identical everywhere" comparison below can exclude it.
+        obj_synthetic_depth = bool(obj.get("cgml_synthetic_opening_depth"))
         for poly in obj.data.polygons:
             mat = poly_material(obj, poly)
             if mat is None:
@@ -159,6 +165,7 @@ def snapshot():
                 "surface_type": mat.get("SurfaceTyp") or mat.get("surface_type"),
                 "object_feature": obj_feature,
                 "object_semantic_type": obj_semantic,
+                "synthetic_depth": obj_synthetic_depth,
             }
     return data
 
@@ -264,9 +271,28 @@ def run_matrix(out_dir):
         # same source scenario - normalized ids so CityGML 2 (_V2 suffix)
         # and CityGML 3 (_V3 suffix) polygons of the same fixture compare
         # directly (ticket 03's fixture manifest names them 1:1 apart from
-        # that suffix).
+        # that suffix). window-door-upload ticket 02 makes the CityGML 3
+        # non-streaming + semantic-objects cell (only) fabricate extra prism
+        # polygons and recolor flat Windows amber - excluded here by design,
+        # not a gap in the guarantee this AC actually promises.
+        # Excluded uniformly from every cell (not just the one where it's
+        # flagged) so the id-SET comparison itself stays symmetric - only
+        # the 3.0/non-streaming/semantic cell ever marks an id synthetic,
+        # but the same id must disappear from all 8 cells' comparison, not
+        # just that one, or its presence-vs-absence alone reads as a
+        # (spurious) id-set mismatch.
+        synthetic_ids = {
+            normalize_id(gid)
+            for data in cell_data.values()
+            for gid, rec in data["snapshot"].items()
+            if rec.get("synthetic_depth")
+        }
         normalized_per_cell = {
-            cell: {normalize_id(gid): rec["color"] for gid, rec in data["snapshot"].items()}
+            cell: {
+                normalize_id(gid): rec["color"]
+                for gid, rec in data["snapshot"].items()
+                if normalize_id(gid) not in synthetic_ids
+            }
             for cell, data in cell_data.items()
         }
         reference_cell = CELLS[0]

@@ -2,9 +2,10 @@
 # Author: Virtual City Systems
 # Year: 2026
 """Thin-adapter operators for LoD3 facade authoring (ADR 0004 / facade-authoring
-tickets 02-03). The Edit-Mode face context-menu, the inline "split into
-surfaces" action (D6), and "Draw Window" (D9) land here; Door/Balcony/Stamp
-are later tickets. Every geometry/semantics decision lives in
+tickets 02-03/06). The Edit-Mode face context-menu, the inline "split into
+surfaces" action (D6), and "Draw Window"/"Draw Door" (D9) land here; a
+ground-touching Door (``ExteriorNotchStrategy``) and Balcony are later
+tickets. Every geometry/semantics decision lives in
 ``shared/facade_surface_resolver.py`` and ``shared/facade_placement.py`` -
 this module only reads the selected face + mouse and calls those. The one
 other thing it reads from is ``Openings_Cutter/Openings_Cutter.py``'s
@@ -21,7 +22,13 @@ import bmesh
 import bpy
 import gpu
 import time
-from bpy.props import FloatProperty, FloatVectorProperty, IntProperty, StringProperty
+from bpy.props import (
+    EnumProperty,
+    FloatProperty,
+    FloatVectorProperty,
+    IntProperty,
+    StringProperty,
+)
 from bpy.types import Menu, Operator
 from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
@@ -34,9 +41,11 @@ from ..Openings_Cutter.Openings_Cutter import (
     resolve_opening_cutter_snap_mouse,
 )
 from ..shared.facade_placement import (
+    DEFAULT_WINDOW_DEPTH,
     FacadeElementDefinition,
     PlacementRequest,
     definition_from_window_source,
+    door_touches_ground,
     place_semantic_element,
     surface_rect_from_drag,
     surface_uv_from_world_point,
@@ -54,10 +63,13 @@ from ..shared.semantic_tree import is_boundary_surface
 # §8.3's own example proposal dimensions - a typical residential window).
 DEFAULT_WINDOW_WIDTH = 1.2
 DEFAULT_WINDOW_HEIGHT = 1.4
-# Keep the UI adapter aligned with FacadeElementDefinition's authoring
-# default. Passing 0.0 here overrides that dataclass default and silently
-# turns a new Window back into a planar face.
-DEFAULT_WINDOW_DEPTH = 0.04
+# A standard single-leaf door (facade-authoring ticket 06). Set explicitly in
+# invoke() below - not just left as CGML_OT_facade_draw's class-level
+# FloatProperty default - because Blender's operator "remember last values"
+# would otherwise leak a Window's last-drawn size into the next Door draw (or
+# vice versa), the two sharing one bl_idname.
+DEFAULT_DOOR_WIDTH = 0.9
+DEFAULT_DOOR_HEIGHT = 2.1
 # Screen-pixel movement below which a press+release is a "click" (default
 # size), not a "drag" (exact rectangle) - matches Openings_Cutter's own
 # drag-vs-click convention.
@@ -191,9 +203,9 @@ class CGML_OT_facade_draw(Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     # The element kind - fixed by the menu item that invoked this operator
-    # ("the type comes from the menu item", not a mid-flow dialog). Only
-    # "Window" is implemented (ticket 01/03); Door/Balcony reuse this same
-    # operator in later tickets.
+    # ("the type comes from the menu item", not a mid-flow dialog). "Window"
+    # and a floating "Door" are implemented (ticket 01/03/06); Balcony reuses
+    # this same operator in a later ticket.
     semantic_type: StringProperty(default="Window", options={'HIDDEN'})
 
     # Resolved target, persisted as registered properties (not plain instance
@@ -211,6 +223,25 @@ class CGML_OT_facade_draw(Operator):
     depth: FloatProperty(name="Depth", default=DEFAULT_WINDOW_DEPTH, min=0.0)
     frame_thickness: FloatProperty(name="Frame Thickness", default=0.0, min=0.0)
     wall_offset: FloatProperty(name="Wall Offset", default=0.0)
+
+    # Door-only (ADR 0004 D3): geometry decides ground-notch vs floating
+    # ring+fill by default; this forces either topology. GROUND currently
+    # still raises (ExteriorNotchStrategy is a later ticket) - it exists here
+    # now so the redo panel already has the full 3-way choice ticket 06 asks
+    # for, and so a false-positive "touches ground" classification on a
+    # genuinely floating door can be overridden today.
+    door_topology: EnumProperty(
+        name="Door Topology",
+        items=(
+            ('AUTO', "Auto (geometry)", "Decide from the drawn rectangle's position (ADR 0004 D3)"),
+            ('FLOATING', "Force Floating (Ring)", "Always use the interior-ring + fill topology, like a Window"),
+            ('GROUND', "Force Ground Notch", "Always use the exterior-boundary notch topology (not yet implemented)"),
+        ),
+        default='AUTO',
+    )
+    # Display-only: what execute() actually resolved AUTO to, so the F9 redo
+    # panel shows the chosen topology (ticket 06) rather than just the intent.
+    resolved_topology: StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})
 
     _handle = None
     _surface = None
@@ -258,6 +289,18 @@ class CGML_OT_facade_draw(Operator):
         surface = self._resolve_selected_surface(context)
         if surface is None:
             return {'CANCELLED'}
+
+        # Reset to this type's own default size on every fresh invocation -
+        # otherwise Blender's "remember last operator values" would leak a
+        # Window's last-drawn width/height into a Door draw (or vice versa),
+        # since both share this operator's bl_idname. A click-drag below
+        # still overwrites these with the exact dragged rectangle.
+        if self.semantic_type.strip().lower() == "door":
+            self.width = DEFAULT_DOOR_WIDTH
+            self.height = DEFAULT_DOOR_HEIGHT
+        else:
+            self.width = DEFAULT_WINDOW_WIDTH
+            self.height = DEFAULT_WINDOW_HEIGHT
 
         self.object_name = surface.object_name
         self.face_index = surface.face_indices[0]
@@ -387,6 +430,11 @@ class CGML_OT_facade_draw(Operator):
             self.object_name = surface.object_name
             self.face_index = surface.face_indices[0]
 
+        is_door = self.semantic_type.strip().lower() == "door"
+        door_touches_ground_override = None
+        if is_door and self.door_topology != 'AUTO':
+            door_touches_ground_override = self.door_topology == 'GROUND'
+
         definition = FacadeElementDefinition(
             semantic_type=self.semantic_type,
             width=self.width,
@@ -395,8 +443,17 @@ class CGML_OT_facade_draw(Operator):
             frame_thickness=self.frame_thickness,
             wall_offset=self.wall_offset,
             generator_name="facade_draw",
+            door_touches_ground=door_touches_ground_override,
         )
         placement = PlacementRequest(position_uv=tuple(self.position_uv), source="manual_draw")
+
+        if is_door:
+            touches_ground = door_touches_ground(surface, placement, definition)
+            self.resolved_topology = (
+                "Ground notch (not yet implemented)" if touches_ground else "Floating (ring + fill)"
+            )
+        else:
+            self.resolved_topology = ""
 
         try:
             fill = place_semantic_element(definition, surface, placement)
@@ -406,6 +463,19 @@ class CGML_OT_facade_draw(Operator):
 
         self.report({'INFO'}, f"Placed {self.semantic_type} '{fill.name}' on '{surface.object_name}'")
         return {'FINISHED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.prop(self, "position_uv")
+        layout.prop(self, "width")
+        layout.prop(self, "height")
+        layout.prop(self, "depth")
+        layout.prop(self, "frame_thickness")
+        layout.prop(self, "wall_offset")
+        if self.semantic_type.strip().lower() == "door":
+            layout.prop(self, "door_topology")
+            if self.resolved_topology:
+                layout.label(text=f"Topology: {self.resolved_topology}")
 
 
 class CGML_OT_set_semantic_stamp_source(Operator):
@@ -722,7 +792,7 @@ class SEMANTIC_OT_stamp(Operator):
 
 class CGML_MT_facade_context(Menu):
     """CityGML Facade quick-actions submenu (Edit-Mode face context menu,
-    ADR 0004 D9). Draw Door/Balcony/Start Stamp are added by later tickets."""
+    ADR 0004 D9). Draw Balcony is added by a later ticket."""
 
     bl_label = "CityGML Facade"
     bl_idname = "CGML_MT_facade_context"
@@ -732,6 +802,9 @@ class CGML_MT_facade_context(Menu):
         layout.operator(
             CGML_OT_facade_draw.bl_idname, text="Draw Window", icon='MOD_BUILD',
         ).semantic_type = 'Window'
+        layout.operator(
+            CGML_OT_facade_draw.bl_idname, text="Draw Door", icon='MOD_BUILD',
+        ).semantic_type = 'Door'
         layout.operator(SEMANTIC_OT_stamp.bl_idname, text="Semantic Stamp", icon='DUPLICATE')
         layout.separator()
         layout.operator(CGML_OT_split_surfaces.bl_idname, icon='MOD_EXPLODE')
