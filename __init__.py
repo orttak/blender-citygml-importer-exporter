@@ -24,6 +24,7 @@ from .ops import join_object_parts
 from .ops import assign_object_part
 from .ops import ring_opening_sync
 from .ops import cut_openings_display
+from .ops import facade_authoring
 from .ui import join_object_parts_panel
 from . import modeltyper
 
@@ -2782,6 +2783,8 @@ classes = (
     ring_opening_sync.CGML3_PT_RingOpeningSync,
     cut_openings_display.CGML3_OT_CutOpeningsDisplay,
     cut_openings_display.CGML3_PT_CutOpeningsDisplay,
+    facade_authoring.CGML_OT_split_surfaces,
+    facade_authoring.CGML_MT_facade_context,
 )
 
 def register():
@@ -2830,6 +2833,9 @@ def register():
     bpy.types.VIEW3D_MT_object_context_menu.append(
         assign_object_part.draw_assign_object_part_context_menu
     )
+    bpy.types.VIEW3D_MT_edit_mesh_context_menu.append(
+        facade_authoring.draw_facade_context_menu
+    )
     bpy.types.Scene.cgml3_offset = FloatVectorProperty(
     name="CityModel-Offset", size=3, default=(0.0, 0.0, 0.0)
     )
@@ -2866,6 +2872,12 @@ def unregister():
     try:
         bpy.types.VIEW3D_MT_object_context_menu.remove(
             assign_object_part.draw_assign_object_part_context_menu
+        )
+    except Exception:
+        pass
+    try:
+        bpy.types.VIEW3D_MT_edit_mesh_context_menu.remove(
+            facade_authoring.draw_facade_context_menu
         )
     except Exception:
         pass
