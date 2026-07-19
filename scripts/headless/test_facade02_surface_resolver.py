@@ -15,6 +15,11 @@ geometry (not just synthetic pure-Python frame math, already covered by
   3. A face with no recognizable CityGML surface semantics (an opening's own
      face) is rejected by both entry points with a clear message, never a
      silent guess.
+  4. A mirrored (negative-scale) object proves the resolver's outward normal
+     genuinely differs from - and corrects - a naively-transformed
+     ``mesh.polygons[i].normal``, not just in synthetic pure-Python math
+     (``test_mirrored_scale_would_make_a_naively_transformed_normal_wrong``)
+     but through the real ``resolve_surface_context`` bpy path.
 
 Usage:
     SP=/tmp/cgml-probe-facade02
@@ -106,6 +111,31 @@ def world_face_normal(obj, face_index):
     return (obj.matrix_world.to_3x3() @ poly.normal).normalized()
 
 
+def build_mirrored_wall_object():
+    """A standalone WallSurface object (no CityGML import needed) whose
+    ``matrix_world`` mirrors on X (scale (-1, 1, 1)) - the same local quad as
+    the unit test's ``test_mirrored_scale_would_make_a_naively_transformed_
+    normal_wrong``, which winds to local normal (0, 1, 0). Proves the bug the
+    module's docstring claims to avoid: naively transforming that local
+    normal by the mirror matrix would keep it (0, 1, 0), but the true,
+    winding-consistent outward direction of the *mirrored* face is (0, -1, 0)."""
+    mesh = bpy.data.meshes.new("MirrorTestWallMesh")
+    verts = [(0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (2.0, 0.0, 1.0), (2.0, 0.0, 0.0)]
+    mesh.from_pydata(verts, [], [(0, 1, 2, 3)])
+    mesh.update()
+
+    obj = bpy.data.objects.new("MirrorTestWallSurface", mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    obj.scale = (-1.0, 1.0, 1.0)
+    # obj.matrix_world isn't refreshed until the depsgraph/view layer updates -
+    # force it now so the resolver reads the real mirrored transform, not a
+    # stale identity matrix.
+    bpy.context.view_layer.update()
+    obj["cgml3_feature"] = "WallSurface"
+    obj["gml_id"] = "ID_mirror_test"
+    return obj
+
+
 def main():
     from citygml_importer_exporter.shared.facade_surface_resolver import (
         resolve_surface_context,
@@ -192,6 +222,19 @@ def main():
         again = resolve_surface_context(resolved_obj, ctx.face_indices[0])
         check("resolving the split object's own face directly matches",
               again.object_name == ctx.object_name and again.semantic_id == ctx.semantic_id)
+
+    # --- 4. Mirrored (negative-scale) object: winding vs naive transform --
+    mirrored = build_mirrored_wall_object()
+    mirrored_ctx = resolve_surface_context(mirrored, 0)
+    naive_normal = world_face_normal(mirrored, 0)
+    check("mirrored object: resolver's normal is the winding-consistent one",
+          tuple(mirrored_ctx.normal_world) == (0.0, -1.0, 0.0),
+          f"got {tuple(mirrored_ctx.normal_world)}")
+    check("mirrored object: naively transforming the local normal would be wrong",
+          tuple(naive_normal) == (0.0, 1.0, 0.0),
+          f"got {tuple(naive_normal)}")
+    check("mirrored object: the resolver's normal and the naive transform disagree",
+          mirrored_ctx.normal_world.dot(naive_normal) < 0.0)
 
     if FAILURES:
         print(f"\n[FAIL] facade ticket 02 NOT satisfied ({len(FAILURES)} failure(s)):")

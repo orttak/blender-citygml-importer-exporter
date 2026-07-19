@@ -79,6 +79,37 @@ def test_reversing_winding_flips_the_outward_normal():
     assert backward_frame.normal == (0.0, -1.0, 0.0)
 
 
+def test_mirrored_scale_would_make_a_naively_transformed_normal_wrong():
+    """The module's whole reason to recompute the normal from world-space
+    winding (rather than trust a transformed ``mesh.polygons[i].normal``) is
+    that the naive transform silently flips outward for a mirrored/negative-
+    scale object. Prove the two genuinely disagree for one: a local quad
+    winds to normal (0, 1, 0) (see the vertical-wall test above); mirror it
+    on X (matrix_world scale = (-1, 1, 1), the same transform a mirrored
+    Blender object applies) and recompute from the *transformed* vertex
+    positions - the only thing ``compute_facade_frame`` ever sees."""
+    local_points = [(0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (2.0, 0.0, 1.0), (2.0, 0.0, 0.0)]
+    local_frame = compute_facade_frame(local_points)
+    assert local_frame.normal == (0.0, 1.0, 0.0)
+
+    def mirror_x(p):
+        return (-p[0], p[1], p[2])
+
+    world_points = [mirror_x(p) for p in local_points]
+    world_frame = compute_facade_frame(world_points)
+
+    # The naive approach a mirrored object would get wrong: transform the
+    # *precomputed local* normal by the same 3x3 matrix (diag(-1, 1, 1)).
+    naively_transformed_normal = mirror_x(local_frame.normal)
+
+    assert world_frame.normal == (0.0, -1.0, 0.0)
+    assert naively_transformed_normal == (0.0, 1.0, 0.0)
+    # They disagree - the naive transform would have kept the normal
+    # pointing the pre-mirror way, while the true (winding-consistent)
+    # outward direction flipped with the mirror.
+    assert _vdot(world_frame.normal, naively_transformed_normal) < 0.0
+
+
 # ---------------------------------------------------------------------------
 # Frame math: tilted wall (property-based - orthonormal, right-handed,
 # vertical axis leans toward global up, dimensions preserved)
