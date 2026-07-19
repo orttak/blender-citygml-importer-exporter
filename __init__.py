@@ -243,7 +243,16 @@ class CGML3_OT_ReloadAddon(Operator):
     def execute(self, context):
         def _reload_addon_safe():
             try:
-                module_name = (__package__ or __name__).split('.')[0]
+                # The addon's own dotted module name - NOT its first path
+                # segment. A legacy single-folder addon's __package__ has no
+                # dots, so this was harmless there, but a Blender Extension
+                # is loaded as "bl_ext.<repo>.<extension_id>": splitting on
+                # "." and keeping [0] left just "bl_ext" - Blender's *shared*
+                # namespace package for every installed extension, not this
+                # addon. disable()/enable() then operated on "bl_ext" itself,
+                # and the sys.modules cleanup below deleted every extension's
+                # loaded modules from that namespace, not just this addon's.
+                module_name = __package__ or __name__
 
                 # Deaktivieren
                 addon_utils.disable(module_name, default_set=False)
