@@ -5991,6 +5991,61 @@ def export_blender_to_citygml3(
 
             return filtered_surfaces, list(part_groups.values())
 
+        def _same_ring_geometry(left, right, precision=5):
+            """Match two CityGML rings regardless of start vertex or winding.
+
+            A semantic WallSurface can contain several polygons.  The export
+            path emits those as separate boundary surfaces (``wall``,
+            ``wall_2``, ...), while an authored opening still carries the
+            original wall id in ``filling_parent_sid``.  That id alone is
+            therefore too broad to choose the emitted host.  Its fill loop is
+            identical to exactly one of the host polygon's interior loops,
+            which is the stable, geometry-level relation we preserve here.
+            """
+            def normalized(ring):
+                pts = [tuple(round(float(c), precision) for c in point[:3]) for point in (ring or [])]
+                if len(pts) > 1 and pts[0] == pts[-1]:
+                    pts.pop()
+                return pts
+
+            a, b = normalized(left), normalized(right)
+            if not a or len(a) != len(b):
+                return False
+            for candidate in (b, list(reversed(b))):
+                for offset in range(len(candidate)):
+                    if all(a[i] == candidate[(i + offset) % len(candidate)] for i in range(len(a))):
+                        return True
+            return False
+
+        def _opening_matches_surface_interior(opening_gp, surface_gp):
+            """Whether an inline opening's exterior is one of this surface's holes."""
+            opening_polys = opening_gp.get("polygons", []) if opening_gp.get("is_multisurface", False) else [opening_gp]
+            surface_polys = surface_gp.get("polygons", []) if surface_gp.get("is_multisurface", False) else [surface_gp]
+            for opening_poly in opening_polys:
+                for surface_poly in surface_polys:
+                    for interior in surface_poly.get("int_xyz", []) or []:
+                        if _same_ring_geometry(opening_poly.get("ext_xyz"), interior):
+                            return True
+            return False
+
+        def _pop_openings_for_surface(openings_by_parent_map, parent_sid, surface_gp):
+            """Take direct children, plus split-wall children matched by ring."""
+            selected = []
+            for candidate_parent, candidates in list(openings_by_parent_map.items()):
+                matched = [
+                    opening for opening in candidates
+                    if _opening_matches_surface_interior(opening, surface_gp)
+                ]
+                if not matched:
+                    continue
+                selected.extend(matched)
+                remaining = [opening for opening in candidates if opening not in matched]
+                if remaining:
+                    openings_by_parent_map[candidate_parent] = remaining
+                else:
+                    del openings_by_parent_map[candidate_parent]
+            return selected
+
         def _write_surface_entry(target_feature, surf_type, gp, openings_by_parent_map, base_lod):
             fp = gp.get("filling_parent_sid") or ""
             if fp and gp.get("opening_info"):
@@ -6037,7 +6092,7 @@ def export_blender_to_citygml3(
                 _write_inline_surface_opening(surf_el, [gp], base_lod)
 
             parent_sid = gp.get("surf_id") or ""
-            for opening_gp in openings_by_parent_map.pop(parent_sid, []):
+            for opening_gp in _pop_openings_for_surface(openings_by_parent_map, parent_sid, gp):
                 if opening_gp.get("is_multisurface", False):
                     _write_inline_surface_opening(
                         surf_el,
@@ -7250,7 +7305,7 @@ def export_blender_to_citygml3(
                             # auch wenn mehrere Einzel-Polygon-Entries dieselbe surf_id teilen
                             # (z.B. im use_inner_outer_script-Pfad).
                             parent_sid = gp.get("surf_id") or ""
-                            for opening_gp in openings_by_parent.pop(parent_sid, []):
+                            for opening_gp in _pop_openings_for_surface(openings_by_parent, parent_sid, gp):
                                 if opening_gp.get("is_multisurface", False):
                                     _write_inline_surface_opening(
                                         surf_el,

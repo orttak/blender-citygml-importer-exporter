@@ -4491,6 +4491,115 @@ def export_blender_to_citygml3(
 
             return filtered_surfaces, list(part_groups.values())
 
+        def _same_ring_geometry(left, right, precision=5):
+            """Match CityGML rings despite winding and starting vertex.
+
+            One imported WallSurface can be emitted as several boundary
+            surfaces.  A Window's ``filling_parent_sid`` retains the original
+            wall id, so it cannot by itself select one of those split entries.
+            Its exterior loop and the correct entry's interior loop are the
+            same geometry, which is the relation used as a narrow fallback.
+            """
+            def normalized(ring):
+                points = [tuple(round(float(c), precision) for c in point[:3]) for point in (ring or [])]
+                if len(points) > 1 and points[0] == points[-1]:
+                    points.pop()
+                return points
+
+            first, second = normalized(left), normalized(right)
+            if not first or len(first) != len(second):
+                return False
+            for candidate in (second, list(reversed(second))):
+                for offset in range(len(candidate)):
+                    if all(first[i] == candidate[(i + offset) % len(candidate)] for i in range(len(first))):
+                        return True
+            return False
+
+        def _opening_matches_surface_interior(opening_gp, surface_gp):
+            opening_polys = opening_gp.get("polygons", []) if opening_gp.get("is_multisurface", False) else [opening_gp]
+            surface_polys = surface_gp.get("polygons", []) if surface_gp.get("is_multisurface", False) else [surface_gp]
+            return any(
+                _same_ring_geometry(opening_poly.get("ext_xyz"), interior)
+                for opening_poly in opening_polys
+                for surface_poly in surface_polys
+                for interior in (surface_poly.get("int_xyz", []) or [])
+            )
+
+        def _opening_lies_on_surface(opening_gp, surface_gp, tolerance=1e-4):
+            """Fallback for legacy coplanar openings that have no wall ring.
+
+            Some source LoD3 files model a Window as a coplanar face on its
+            WallSurface rather than as the counterpart of a gml:interior.  It
+            must still be nested under that wall on export; otherwise the
+            CityGML2 writer is forced to discard it.  Require every opening
+            vertex to be on the exterior plane and its centroid to be within
+            the exterior boundary, so this remains a host lookup rather than
+            a nearest-wall guess.
+            """
+            opening_polys = opening_gp.get("polygons", []) if opening_gp.get("is_multisurface", False) else [opening_gp]
+            surface_polys = surface_gp.get("polygons", []) if surface_gp.get("is_multisurface", False) else [surface_gp]
+            for opening_poly in opening_polys:
+                opening = list(opening_poly.get("ext_xyz", []) or [])
+                if len(opening) > 1 and opening[0] == opening[-1]:
+                    opening.pop()
+                if len(opening) < 3:
+                    continue
+                for surface_poly in surface_polys:
+                    exterior = list(surface_poly.get("ext_xyz", []) or [])
+                    if len(exterior) > 1 and exterior[0] == exterior[-1]:
+                        exterior.pop()
+                    if len(exterior) < 3:
+                        continue
+                    origin = exterior[0]
+                    normal = None
+                    for index in range(1, len(exterior) - 1):
+                        ax, ay, az = (exterior[index][i] - origin[i] for i in range(3))
+                        bx, by, bz = (exterior[index + 1][i] - origin[i] for i in range(3))
+                        candidate = (ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx)
+                        length = sum(value * value for value in candidate) ** 0.5
+                        if length > tolerance:
+                            normal = tuple(value / length for value in candidate)
+                            break
+                    if normal is None:
+                        continue
+                    if any(abs(sum((point[i] - origin[i]) * normal[i] for i in range(3))) > tolerance for point in opening):
+                        continue
+                    drop_axis = max(range(3), key=lambda index: abs(normal[index]))
+                    def projected(point):
+                        return tuple(point[index] for index in range(3) if index != drop_axis)
+                    px, py = (sum(projected(point)[axis] for point in opening) / len(opening) for axis in (0, 1))
+                    polygon = [projected(point) for point in exterior]
+                    inside = False
+                    for index, (ax, ay) in enumerate(polygon):
+                        bx, by = polygon[(index + 1) % len(polygon)]
+                        if (ay > py) != (by > py) and px < (bx - ax) * (py - ay) / (by - ay) + ax:
+                            inside = not inside
+                    if inside:
+                        return True
+            return False
+
+        def _pop_openings_for_surface(openings_by_parent_map, parent_sid, surface_gp):
+            """Take direct children and split-wall children matched by ring."""
+            selected = []
+            for candidate_parent, candidates in list(openings_by_parent_map.items()):
+                matched = [
+                    opening for opening in candidates
+                    if _opening_matches_surface_interior(opening, surface_gp)
+                    or (
+                        candidate_parent == "__geometry_matched_opening__"
+                        and _opening_lies_on_surface(opening, surface_gp)
+                    )
+                ]
+                if not matched:
+                    continue
+                selected.extend(matched)
+                remaining = [opening for opening in candidates if opening not in matched]
+                if remaining:
+                    openings_by_parent_map[candidate_parent] = remaining
+                else:
+                    del openings_by_parent_map[candidate_parent]
+            return selected
+
         def _write_con_surface_entry(target_feature, surf_type, gp, openings_by_parent_map, base_lod):
             surface_lod = _surface_lod_with_openings(gp, base_lod, openings_by_parent_map)
             fp = gp.get("filling_parent_sid") or ""
@@ -4538,7 +4647,7 @@ def export_blender_to_citygml3(
                 _write_inline_surface_opening(surf_el, [gp], surface_lod)
 
             parent_sid = gp.get("surf_id") or ""
-            for opening_gp in openings_by_parent_map.pop(parent_sid, []):
+            for opening_gp in _pop_openings_for_surface(openings_by_parent_map, parent_sid, gp):
                 if opening_gp.get("is_multisurface", False):
                     _write_inline_surface_opening(
                         surf_el,
@@ -5249,7 +5358,7 @@ def export_blender_to_citygml3(
                                 _write_inline_surface_opening(surf_el, [gp], surface_lod)
 
                             parent_sid = gp.get("surf_id") or ""
-                            for opening_gp in openings_by_parent.pop(parent_sid, []):
+                            for opening_gp in _pop_openings_for_surface(openings_by_parent, parent_sid, gp):
                                 if opening_gp.get("is_multisurface", False):
                                     _write_inline_surface_opening(
                                         surf_el,
@@ -5779,11 +5888,17 @@ def export_blender_to_citygml3(
                         filtered_polys = []
                         for gp in polys:
                             fp = gp.get("filling_parent_sid") or ""
-                            if fp and (gp.get("opening_info") or surf_type in _OPENING_SURF_TYPES_V2):
-                                openings_by_parent.setdefault(fp, []).append(gp)
-                                continue
-                            # Skip orphaned openings without parent (can't be boundedBy)
                             if surf_type in _OPENING_SURF_TYPES_V2:
+                                # Legacy imports predate filling_parent_surface_id.
+                                # Keep those Windows/Door surfaces in a separate
+                                # geometry-routed bucket: _pop_openings_for_surface
+                                # attaches them to the one wall interior ring that
+                                # has the same loop instead of silently dropping
+                                # them as invalid standalone boundaries.
+                                openings_by_parent.setdefault(fp or "__geometry_matched_opening__", []).append(gp)
+                                continue
+                            if fp and gp.get("opening_info"):
+                                openings_by_parent.setdefault(fp, []).append(gp)
                                 continue
                             filtered_polys.append(gp)
                         con_surfaces[surf_type] = filtered_polys
@@ -5955,7 +6070,7 @@ def export_blender_to_citygml3(
                                 _write_inline_surface_opening(surf_el, [gp], surface_lod)
 
                             parent_sid = gp.get("surf_id") or ""
-                            for opening_gp in openings_by_parent.pop(parent_sid, []):
+                            for opening_gp in _pop_openings_for_surface(openings_by_parent, parent_sid, gp):
                                 if opening_gp.get("is_multisurface", False):
                                     _write_inline_surface_opening(
                                         surf_el,
