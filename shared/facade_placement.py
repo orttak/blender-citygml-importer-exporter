@@ -148,6 +148,18 @@ def _place_interior_ring_opening(
     if not surface.face_indices:
         raise ValueError("SurfaceContext.face_indices is empty - no host face to cut into")
 
+    # create_joined_surfaces is Edit-Mode-safe on its own (it drops to Object
+    # Mode and restores the caller's mode in a `finally`), but the
+    # fill-extraction bmesh surgery below (_extract_single_face_object /
+    # _delete_wall_face) writes mesh data with a plain (non-edit) bmesh, which
+    # Blender refuses once that `finally` has put the wall back in Edit Mode -
+    # the exact class of bug ticket 02 found in split_into_semantic_surfaces.
+    # Force Object Mode for the whole placement (cut + extract + delete) and
+    # restore Edit Mode only once every mutation is done.
+    original_mode = wall.mode
+    if original_mode == 'EDIT':
+        bpy.ops.object.mode_set(mode='OBJECT')
+
     face_index = surface.face_indices[0]
     src_material, uv_json, uv_map_name, world_normal = _source_face_info(wall, face_index)
     if src_material is None:
@@ -237,6 +249,9 @@ def _place_interior_ring_opening(
     fill.parent = wall
     fill.matrix_world = wall.matrix_world.copy()
 
+    if original_mode == 'EDIT':
+        bpy.ops.object.mode_set(mode='EDIT')
+
     return fill
 
 
@@ -315,6 +330,42 @@ def _rect_corners_world(surface: SurfaceContext, definition, placement) -> list:
         centre - h_axis * half_w - v_axis * half_h,
         centre + h_axis * half_w - v_axis * half_h,
     ]
+
+
+# --------------------------------------------------------------------------
+# Click/drag <-> surface-frame conversions (the inverse of _rect_corners_world
+# above). Public: interactive operators (ops/facade_authoring.py's Draw
+# click/drag) build PlacementRequest.position_uv/size_override from a mouse
+# click through these - this is still surface-frame geometry, so it belongs
+# beside its inverse in the kernel, not duplicated in a "thin adapter".
+# --------------------------------------------------------------------------
+def surface_uv_from_world_point(surface: SurfaceContext, world_point) -> tuple[float, float]:
+    """A world point's fractional (u, v) position in the surface's own frame -
+    what a single click (no drag) resolves to as ``PlacementRequest.position_uv``."""
+    rel = Vector(world_point) - Vector(surface.origin_world)
+    u = rel.dot(surface.horizontal_axis_world) / surface.width if surface.width > 1e-9 else 0.5
+    v = rel.dot(surface.vertical_axis_world) / surface.height if surface.height > 1e-9 else 0.5
+    return u, v
+
+
+def surface_rect_from_drag(surface: SurfaceContext, world_start, world_end):
+    """A click-drag's exact rectangle, in the surface's own frame: fractional
+    (u, v) centre plus width/height in metres - what a drag resolves to as
+    ``PlacementRequest.position_uv`` and ``FacadeElementDefinition.width/height``."""
+    h_axis = surface.horizontal_axis_world
+    v_axis = surface.vertical_axis_world
+    origin = Vector(surface.origin_world)
+    start = Vector(world_start) - origin
+    end = Vector(world_end) - origin
+    u1, v1 = start.dot(h_axis), start.dot(v_axis)
+    u2, v2 = end.dot(h_axis), end.dot(v_axis)
+    width = abs(u2 - u1)
+    height = abs(v2 - v1)
+    position_uv = (
+        (u1 + u2) / 2.0 / surface.width if surface.width > 1e-9 else 0.5,
+        (v1 + v2) / 2.0 / surface.height if surface.height > 1e-9 else 0.5,
+    )
+    return position_uv, width, height
 
 
 def _classify_new_faces(wall, new_face_indices):

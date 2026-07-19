@@ -2784,6 +2784,7 @@ classes = (
     cut_openings_display.CGML3_OT_CutOpeningsDisplay,
     cut_openings_display.CGML3_PT_CutOpeningsDisplay,
     facade_authoring.CGML_OT_split_surfaces,
+    facade_authoring.CGML_OT_facade_draw,
     facade_authoring.CGML_MT_facade_context,
 )
 
