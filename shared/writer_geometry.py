@@ -60,6 +60,25 @@ def _loop_area(points: Ring3D) -> float:
     return 0.5 * (nx * nx + ny * ny + nz * nz) ** 0.5
 
 
+def dedupe_ring_points(points: Ring3D, tol: float = _DEFAULT_POINT_TOL) -> List[Tuple[float, float, float]]:
+    """Collapse consecutive-duplicate and duplicate-closing points from a 3D
+    point loop, mirroring ``Openings_Cutter.Openings_Cutter.cleaned_polygon_points``.
+    Does not mutate ``points``. Pure cleanup with no validity judgement -
+    callers that need to know whether the *result* is degenerate should call
+    :func:`validate_ring` instead, which uses this internally."""
+    cleaned: List[Tuple[float, float, float]] = []
+    for point in points or []:
+        p = (point[0], point[1], point[2])
+        if cleaned and _same_xyz(cleaned[-1], p, tol):
+            continue
+        cleaned.append(p)
+
+    if len(cleaned) >= 2 and _same_xyz(cleaned[0], cleaned[-1], tol):
+        cleaned.pop()
+
+    return cleaned
+
+
 def validate_ring(
     points: Ring3D,
     tol: float = _DEFAULT_POINT_TOL,
@@ -76,21 +95,8 @@ def validate_ring(
     the right unique-corner count but a duplicated start vertex
     (``P1 -> P1 -> P2 -> P3 -> P4 -> P1``) that only reveals itself as
     degenerate once consecutive duplicates are collapsed.
-
-    Consecutive-duplicate and duplicate-closing-point removal mirrors
-    ``Openings_Cutter.Openings_Cutter.cleaned_polygon_points``. Does not
-    mutate ``points``; callers get back the cleaned loop either way.
     """
-    cleaned: List[Tuple[float, float, float]] = []
-    for point in points or []:
-        p = (point[0], point[1], point[2])
-        if cleaned and _same_xyz(cleaned[-1], p, tol):
-            continue
-        cleaned.append(p)
-
-    if len(cleaned) >= 2 and _same_xyz(cleaned[0], cleaned[-1], tol):
-        cleaned.pop()
-
+    cleaned = dedupe_ring_points(points, tol)
     point_count = len(cleaned)
     if point_count < 3:
         return RingValidation(False, cleaned, point_count, 0.0, RING_INVALID_TOO_FEW_POINTS)
@@ -118,6 +124,33 @@ def format_poslist(ring_xyz: Ring3D, fmt: Formatter) -> str:
     return " ".join(flat)
 
 
+def _raise_if_degenerate(points: Ring3D, poly_gid: str, ring_id: str, ring_label: str) -> None:
+    """Defense-in-depth halt for the last point before ring coordinates
+    become XML (export-error ticket 04). Everything upstream (tickets 01-03)
+    is meant to catch degenerate rings earlier, but if one still reaches
+    here - a gap those tickets didn't cover, a future regression, or a scene
+    edited by hand outside the authoring tools - halt loudly rather than
+    emit malformed ``posList`` text the way ``window18.gml`` did."""
+    result = validate_ring(points)
+    if not result.valid:
+        raise ValueError(
+            f"Refusing to export degenerate CityGML geometry: polygon "
+            f"'{poly_gid}' {ring_label} (ring id '{ring_id}') is degenerate "
+            f"({describe_ring_invalid(result)})"
+        )
+
+
+def _paired_interior_rings(
+    rings: Optional[List[Ring3D]], ids: Optional[List[str]]
+) -> List[Tuple[int, Ring3D, str]]:
+    """(index, ring, ring_id) triples for the interior rings that will
+    actually be emitted - the same ``zip`` pairing both the validate and
+    emit loops below need, computed once."""
+    if not rings or not ids:
+        return []
+    return [(idx, ring, rid) for idx, (ring, rid) in enumerate(zip(rings, ids))]
+
+
 def write_polygon_with_ring_ids(
     parent_ms,
     poly_gid: str,
@@ -130,6 +163,11 @@ def write_polygon_with_ring_ids(
     qname: QNameFactory,
     fmt: Formatter,
 ):
+    interior_pairs = _paired_interior_rings(interior_rings, interior_ring_ids)
+    _raise_if_degenerate(exterior_ring, poly_gid, exterior_ring_id, "exterior ring")
+    for idx, ring, rid in interior_pairs:
+        _raise_if_degenerate(ring, poly_gid, rid, f"interior ring #{idx}")
+
     s_member = SubElement(parent_ms, qname("gml", "surfaceMember"))
     gpoly = SubElement(s_member, qname("gml", "Polygon"), {qname("gml", "id"): poly_gid})
 
@@ -139,13 +177,12 @@ def write_polygon_with_ring_ids(
     posliste.set("srsDimension", "3")
     posliste.text = format_poslist(exterior_ring, fmt)
 
-    if interior_rings and interior_ring_ids:
-        for ring, rid in zip(interior_rings, interior_ring_ids):
-            interior = SubElement(gpoly, qname("gml", "interior"))
-            lri = SubElement(interior, qname("gml", "LinearRing"), {qname("gml", "id"): rid})
-            poslisti = SubElement(lri, qname("gml", "posList"))
-            poslisti.set("srsDimension", "3")
-            poslisti.text = format_poslist(ring, fmt)
+    for _idx, ring, rid in interior_pairs:
+        interior = SubElement(gpoly, qname("gml", "interior"))
+        lri = SubElement(interior, qname("gml", "LinearRing"), {qname("gml", "id"): rid})
+        poslisti = SubElement(lri, qname("gml", "posList"))
+        poslisti.set("srsDimension", "3")
+        poslisti.text = format_poslist(ring, fmt)
 
 
 def write_compositesurface_with_polygons(
@@ -157,10 +194,18 @@ def write_compositesurface_with_polygons(
     qname: QNameFactory,
     fmt: Formatter,
 ):
+    interior_pairs_by_poly = [
+        _paired_interior_rings(poly.get("int_xyz"), poly.get("int_ids")) for poly in polygons
+    ]
+    for poly, interior_pairs in zip(polygons, interior_pairs_by_poly):
+        _raise_if_degenerate(poly["ext_xyz"], poly["poly_gid"], poly["ext_id"], "exterior ring")
+        for idx, ring, rid in interior_pairs:
+            _raise_if_degenerate(ring, poly["poly_gid"], rid, f"interior ring #{idx}")
+
     s_member = SubElement(parent_ms, qname("gml", "surfaceMember"))
     cs = SubElement(s_member, qname("gml", "CompositeSurface"), {qname("gml", "id"): cs_id})
 
-    for poly in polygons:
+    for poly, interior_pairs in zip(polygons, interior_pairs_by_poly):
         poly_s_member = SubElement(cs, qname("gml", "surfaceMember"))
         gpoly = SubElement(poly_s_member, qname("gml", "Polygon"), {qname("gml", "id"): poly["poly_gid"]})
 
@@ -170,10 +215,9 @@ def write_compositesurface_with_polygons(
         posliste.set("srsDimension", "3")
         posliste.text = format_poslist(poly["ext_xyz"], fmt)
 
-        if poly.get("int_xyz") and poly.get("int_ids"):
-            for ring, rid in zip(poly["int_xyz"], poly["int_ids"]):
-                interior = SubElement(gpoly, qname("gml", "interior"))
-                lri = SubElement(interior, qname("gml", "LinearRing"), {qname("gml", "id"): rid})
-                poslisti = SubElement(lri, qname("gml", "posList"))
-                poslisti.set("srsDimension", "3")
-                poslisti.text = format_poslist(ring, fmt)
+        for _idx, ring, rid in interior_pairs:
+            interior = SubElement(gpoly, qname("gml", "interior"))
+            lri = SubElement(interior, qname("gml", "LinearRing"), {qname("gml", "id"): rid})
+            poslisti = SubElement(lri, qname("gml", "posList"))
+            poslisti.set("srsDimension", "3")
+            poslisti.text = format_poslist(ring, fmt)
