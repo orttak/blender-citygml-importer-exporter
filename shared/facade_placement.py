@@ -1247,6 +1247,20 @@ def _make_centered_prism(fill, world_normal, depth: float) -> None:
     intentionally left untouched; this function operates only on the new
     Window mesh after extraction.  A non-positive explicit depth preserves the
     legacy planar authoring option.
+
+    Raises ``ValueError`` if the base face is geometrically degenerate
+    (export-error ticket 03, root-cause fix site 4 in
+    ``docs/agent/export-error/opening-ring-degeneracy-findings.md``) rather
+    than silently returning early - a bare ``len(base) < 3`` index-count
+    check (the old behaviour) misses a face whose indices resolve to fewer
+    than 3 *distinct* coordinates (Pattern A: 4 indices, 2 unique points),
+    which then either silently stayed flat or got extruded into a permanent
+    degenerate 6-face solid. Both Draw Window authoring
+    (``_place_interior_ring_opening`` / ``_place_exterior_notch_opening``,
+    caught by their operator's existing ``except (ValueError, ...)`` in
+    ``ops/facade_authoring.py``) and import-time synthetic depth
+    (``apply_synthetic_opening_depth``, uncaught - propagates as a loud
+    import failure) share this one check.
     """
     if depth <= 0.0 or not fill.data.polygons:
         return
@@ -1254,8 +1268,19 @@ def _make_centered_prism(fill, world_normal, depth: float) -> None:
     mesh = fill.data
     face = mesh.polygons[0]
     base = [mesh.vertices[vi].co.copy() for vi in face.vertices]
-    if len(base) < 3:
-        return
+
+    mw = fill.matrix_world
+    base_world = [tuple(mw @ v) for v in base]
+    result = validate_ring(base_world)
+    if not result.valid:
+        if result.reason == RING_INVALID_TOO_FEW_POINTS:
+            detail = f"only {result.point_count} distinct point(s)"
+        else:
+            detail = "zero area"
+        raise ValueError(
+            f"'{fill.name}' has a degenerate opening face ({detail}) - "
+            f"refusing to extrude a {depth * 100:.0f} cm prism from it"
+        )
 
     # Mesh coordinates are local to the fill object; normals supplied by the
     # placement context are world-space directions.
