@@ -61,7 +61,7 @@ from ..Openings_Cutter.Openings_Cutter import (
 from .object_helpers import face_material
 from .ring_opening_sync import OPENING_LINK_KEY
 from .semantic_appearance import SEMANTIC_PALETTE
-from .writer_geometry import RING_INVALID_TOO_FEW_POINTS, validate_ring
+from .writer_geometry import describe_ring_invalid, validate_ring
 
 
 # --------------------------------------------------------------------------
@@ -853,13 +853,9 @@ def _validate_stamp_source_ring(source) -> None:
         points = [tuple(mw @ mesh.vertices[vi].co) for vi in poly.vertices]
         result = validate_ring(points)
         if not result.valid:
-            if result.reason == RING_INVALID_TOO_FEW_POINTS:
-                detail = f"only {result.point_count} distinct point(s)"
-            else:
-                detail = "zero area"
             raise ValueError(
                 f"Semantic Stamp source '{source.name}' has a degenerate face "
-                f"(face #{face_index}, {detail}) - fix the source geometry before stamping"
+                f"(face #{face_index}, {describe_ring_invalid(result)}) - fix the source geometry before stamping"
             )
 
 
@@ -1273,12 +1269,8 @@ def _make_centered_prism(fill, world_normal, depth: float) -> None:
     base_world = [tuple(mw @ v) for v in base]
     result = validate_ring(base_world)
     if not result.valid:
-        if result.reason == RING_INVALID_TOO_FEW_POINTS:
-            detail = f"only {result.point_count} distinct point(s)"
-        else:
-            detail = "zero area"
         raise ValueError(
-            f"'{fill.name}' has a degenerate opening face ({detail}) - "
+            f"'{fill.name}' has a degenerate opening face ({describe_ring_invalid(result)}) - "
             f"refusing to extrude a {depth * 100:.0f} cm prism from it"
         )
 

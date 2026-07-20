@@ -102,6 +102,15 @@ def validate_ring(
     return RingValidation(True, cleaned, point_count, area, None)
 
 
+def describe_ring_invalid(result: RingValidation) -> str:
+    """Human-readable detail for an invalid :func:`validate_ring` result -
+    the wording callers (export-error tickets 02/03) fold into their own
+    error/refusal message. Only meaningful when ``result.valid`` is False."""
+    if result.reason == RING_INVALID_TOO_FEW_POINTS:
+        return f"only {result.point_count} distinct point(s)"
+    return "zero area"
+
+
 def format_poslist(ring_xyz: Ring3D, fmt: Formatter) -> str:
     flat: list[str] = []
     for x, y, z in ring_xyz:
