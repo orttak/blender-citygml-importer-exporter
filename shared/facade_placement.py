@@ -61,7 +61,7 @@ from ..Openings_Cutter.Openings_Cutter import (
 from .object_helpers import face_material
 from .ring_opening_sync import OPENING_LINK_KEY
 from .semantic_appearance import SEMANTIC_PALETTE
-from .writer_geometry import describe_ring_invalid, validate_ring
+from .writer_geometry import dedupe_ring_points, describe_ring_invalid, validate_ring
 
 
 # --------------------------------------------------------------------------
@@ -1273,6 +1273,19 @@ def _make_centered_prism(fill, world_normal, depth: float) -> None:
             f"'{fill.name}' has a degenerate opening face ({describe_ring_invalid(result)}) - "
             f"refusing to extrude a {depth * 100:.0f} cm prism from it"
         )
+
+    # The base face's own vertex loop can still carry a redundant closing
+    # vertex (Pattern B - valid once collapsed, per ticket 01/02) even though
+    # ``result`` above confirms the ring itself is geometrically fine.
+    # Extruding the raw, undeduped loop as-is builds one zero-length side
+    # face for that phantom closing edge - found via export-error ticket 04's
+    # shared-serializer safety net on a real LoD3 fixture (an imported door
+    # whose source posList repeated its first point). Rebuild ``base`` from
+    # the same consecutive-duplicate collapse so the prism's face count
+    # matches the ring's actual distinct-point count.
+    deduped_local = dedupe_ring_points([tuple(p) for p in base])
+    if len(deduped_local) != len(base):
+        base = [Vector(pt) for pt in deduped_local]
 
     # Mesh coordinates are local to the fill object; normals supplied by the
     # placement context are world-space directions.
