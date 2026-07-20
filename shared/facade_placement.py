@@ -61,6 +61,7 @@ from ..Openings_Cutter.Openings_Cutter import (
 from .object_helpers import face_material
 from .ring_opening_sync import OPENING_LINK_KEY
 from .semantic_appearance import SEMANTIC_PALETTE
+from .writer_geometry import RING_INVALID_TOO_FEW_POINTS, validate_ring
 
 
 # --------------------------------------------------------------------------
@@ -337,6 +338,16 @@ def _place_interior_ring_opening(
     if not surface.face_indices:
         raise ValueError("SurfaceContext.face_indices is empty - no host face to cut into")
 
+    # Resolve and validate the Semantic Stamp source (export-error ticket 02)
+    # before any wall/fill mutation below - a refusal here must be a clean
+    # no-op, and by this point nothing has been cut or created yet.
+    source_object = None
+    if definition.source_object_name:
+        source_object = bpy.data.objects.get(definition.source_object_name)
+        if source_object is None:
+            raise ValueError(f"Semantic Stamp source '{definition.source_object_name}' no longer exists")
+        _validate_stamp_source_ring(source_object)
+
     # create_joined_surfaces is Edit-Mode-safe on its own (it drops to Object
     # Mode and restores the caller's mode in a `finally`), but the
     # fill-extraction bmesh surgery below (_extract_single_face_object /
@@ -429,10 +440,7 @@ def _place_interior_ring_opening(
     # display settings and author-defined custom properties.  Semantic/export
     # identity is re-minted below, never inherited from the source.
     stamp_matrix = None
-    if definition.source_object_name:
-        source_object = bpy.data.objects.get(definition.source_object_name)
-        if source_object is None:
-            raise ValueError(f"Semantic Stamp source '{definition.source_object_name}' no longer exists")
+    if source_object is not None:
         stamp_matrix = _apply_stamp_source_copy(
             fill, source_object, surface, placement.position_uv,
         )
@@ -821,6 +829,40 @@ _STAMP_IDENTITY_OVERRIDE_KEYS = {
 }
 
 
+def _validate_stamp_source_ring(source) -> None:
+    """Refuse a Semantic Stamp source whose mesh already contains a
+    degenerate face, before any wall/fill mutation happens (export-error
+    ticket 02, root-cause fix site 2 in
+    ``docs/agent/export-error/opening-ring-degeneracy-findings.md``).
+
+    ``_apply_stamp_source_copy`` copies ``source.data`` verbatim; a source
+    that already carries one bad face (e.g. left over from an earlier buggy
+    draw/stamp) would otherwise duplicate that corruption into every future
+    stamped copy - the findings doc traced the bulk of a 985-ring-error
+    export to exactly this. Checks every polygon (not just the largest,
+    frame-defining one ``_source_window_axes`` uses) with the same
+    degeneracy check the exporter itself uses to accept/reject a ring
+    (ticket 01, ``writer_geometry.validate_ring``), since a corrupt
+    secondary face can ride along even when the source's main face is fine.
+    """
+    mesh = source.data
+    if not mesh.polygons:
+        raise ValueError(f"Semantic Stamp source '{source.name}' has no geometry")
+    mw = source.matrix_world
+    for face_index, poly in enumerate(mesh.polygons):
+        points = [tuple(mw @ mesh.vertices[vi].co) for vi in poly.vertices]
+        result = validate_ring(points)
+        if not result.valid:
+            if result.reason == RING_INVALID_TOO_FEW_POINTS:
+                detail = f"only {result.point_count} distinct point(s)"
+            else:
+                detail = "zero area"
+            raise ValueError(
+                f"Semantic Stamp source '{source.name}' has a degenerate face "
+                f"(face #{face_index}, {detail}) - fix the source geometry before stamping"
+            )
+
+
 def _stamp_target_matrix(surface: SurfaceContext, position_uv) -> Matrix:
     """World matrix whose local X/Y/Z are target right/up/normal axes."""
     h_axis = Vector(surface.horizontal_axis_world).normalized()
@@ -845,6 +887,11 @@ def _apply_stamp_source_copy(fill, source, surface: SurfaceContext, position_uv)
     """
     if source.type != "MESH":
         raise ValueError("Semantic Stamp source must be a mesh object")
+    # Called again here (redundant with the earlier preflight in
+    # _place_interior_ring_opening) so this function is self-protecting for
+    # any future caller, not just today's one - the actual mesh copy below
+    # must never run against unvalidated geometry.
+    _validate_stamp_source_ring(source)
 
     old_mesh = fill.data
     copied_mesh = source.data.copy()
