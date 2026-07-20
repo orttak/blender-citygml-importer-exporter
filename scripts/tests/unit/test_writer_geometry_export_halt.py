@@ -4,9 +4,15 @@ is the last, unavoidable choke point before ring coordinates become XML for
 both the v2 and v3 exporters (``io/writer/geometry.py`` and
 ``io_v2/writer/geometry.py`` are both thin re-export wrappers around it).
 These tests drive the two shared functions directly - independent of any
-full export run - with hand-built degenerate rings (both patterns from
-ticket 01) and assert a loud halt, plus confirm valid rings still emit
-byte-identical output."""
+full export run - with hand-built degenerate rings and assert a loud halt,
+plus confirm valid rings still emit byte-identical output.
+
+Ticket 04's own checklist still says "either pattern from ticket 01" halts,
+but ticket 02 already resolved that only Pattern A (too-few-points) is
+degenerate - Pattern B (duplicated start vertex) collapses to a valid ring
+and must NOT halt. This file follows ticket 02's resolved contract: Pattern
+A + a collinear (zero-area) ring exercise the halt, Pattern B is exercised
+as an acceptance case (``test_write_polygon_accepts_valid_pattern_b_exterior_ring``)."""
 import importlib.util
 import sys
 import pytest
