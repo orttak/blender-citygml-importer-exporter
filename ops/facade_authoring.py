@@ -39,6 +39,7 @@ from ..Openings_Cutter.Openings_Cutter import (
     project_opening_cutter_mouse_to_plane,
     resolve_opening_cutter_snap_mouse,
 )
+from ..shared.align_objects import align_source_to_target
 from ..shared.facade_alignment_overlay import compute_alignment_overlay, draw_alignment_overlay
 from ..shared.facade_placement import (
     DEFAULT_WINDOW_DEPTH,
@@ -56,6 +57,7 @@ from ..shared.facade_surface_resolver import (
     split_into_semantic_surfaces,
     surface_needs_split,
 )
+from ..shared.ring_opening_sync import is_ring_paired_opening
 from ..shared.semantic_tree import is_boundary_surface
 
 # "Default-sized" element dropped by a single click with no drag (design doc
@@ -149,6 +151,14 @@ def _is_window_object(obj):
         and str(obj.get("cgml3_feature") or "").strip().lower()
         in {"window", "windowsurface"}
     )
+
+
+def _is_alignable_opening(obj):
+    """Accept a ring-paired opening (Window, or a floating Door) as an Align
+    Objects source/target - the same scope `shared/align_objects.py` itself
+    enforces, checked here too so the context menu never offers the
+    operator for a pair it would immediately refuse."""
+    return obj is not None and obj.type == 'MESH' and is_ring_paired_opening(obj)
 
 
 class CGML_OT_split_surfaces(Operator):
@@ -856,6 +866,50 @@ class SEMANTIC_OT_stamp(Operator):
         return {'FINISHED'}
 
 
+class CGML_OT_align_objects(Operator):
+    """Align Objects (ADR 0006 / copy-paste-object-behaviour ticket 04): move
+    the earlier-selected opening onto the active opening's edge, along
+    whichever axis their relative position implies - Blender's own
+    align/snap-to-active convention, no axis picked manually. A thin
+    adapter, nothing more: every geometry/decision rule lives in
+    ``shared/align_objects.py``.
+    """
+
+    bl_idname = "cgml.align_objects"
+    bl_label = "Align Objects"
+    bl_description = (
+        "Move the selected opening onto the active opening's top/bottom or "
+        "left/right edge, inferred from their relative position"
+    )
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        if context.mode != 'OBJECT':
+            return False
+        target = context.active_object
+        selected = context.selected_objects
+        if target is None or len(selected) != 2 or target not in selected:
+            return False
+        source = next((o for o in selected if o is not target), None)
+        return _is_alignable_opening(source) and _is_alignable_opening(target)
+
+    def execute(self, context):
+        target = context.active_object
+        source = next(o for o in context.selected_objects if o is not target)
+        try:
+            result = align_source_to_target(source, target)
+        except ValueError as e:
+            self.report({'ERROR'}, str(e))
+            return {'CANCELLED'}
+
+        message = f"Aligned '{source.name}' to '{target.name}' ({result.axis} match, {result.edge} edge)"
+        if not result.synced:
+            message += " - no ring pairing found to re-cut"
+        self.report({'INFO'}, message)
+        return {'FINISHED'}
+
+
 class CGML_MT_facade_context(Menu):
     """CityGML Facade quick-actions submenu (Edit-Mode face context menu,
     ADR 0004 D9). Draw Balcony is added by a later ticket."""
@@ -893,10 +947,20 @@ def draw_semantic_stamp_source_context_menu(self, context):
         self.layout.operator(CGML_OT_set_semantic_stamp_source.bl_idname, icon='COPYDOWN')
 
 
+def draw_align_objects_context_menu(self, context):
+    """Object-mode 'Align Objects' action: shown only once a source opening
+    and an active target opening are both selected, per ``CGML_OT_align_objects.poll``."""
+    if not CGML_OT_align_objects.poll(context):
+        return
+    self.layout.separator()
+    self.layout.operator(CGML_OT_align_objects.bl_idname, icon='SNAP_ON')
+
+
 classes = (
     CGML_OT_split_surfaces,
     CGML_OT_facade_draw,
     CGML_OT_set_semantic_stamp_source,
     SEMANTIC_OT_stamp,
+    CGML_OT_align_objects,
     CGML_MT_facade_context,
 )
