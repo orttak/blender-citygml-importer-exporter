@@ -130,6 +130,18 @@ def _selected_face(context):
     return obj, selected[0].index
 
 
+def _wall_alignment_overlay(surface, object_name, position_uv, width, height, subtype):
+    """Resolve ``object_name``'s wall object and compute ticket 01/02's
+    alignment overlay against it, or ``None`` if the wall no longer exists.
+    Shared by Draw's and Stamp's ``draw_callback``s (ticket 03) so both wire
+    ``compute_alignment_overlay`` the same way instead of each resolving the
+    wall object separately."""
+    wall = bpy.data.objects.get(object_name)
+    if wall is None:
+        return None
+    return compute_alignment_overlay(surface, wall, position_uv, width, height, subtype=subtype)
+
+
 def _is_window_object(obj):
     return (
         obj is not None
@@ -432,13 +444,10 @@ class CGML_OT_facade_draw(Operator):
         (ticket 03) draws identically instead of re-deriving this."""
         if self._start_world is None or self._current_world is None:
             return
-        wall = bpy.data.objects.get(self.object_name)
-        if wall is None:
-            return
         position_uv, width, height = surface_rect_from_drag(self._surface, self._start_world, self._current_world)
-        overlay = compute_alignment_overlay(
-            self._surface, wall, position_uv, width, height, subtype=self.semantic_type,
-        )
+        overlay = _wall_alignment_overlay(self._surface, self.object_name, position_uv, width, height, self.semantic_type)
+        if overlay is None:
+            return
         draw_alignment_overlay(context, overlay, self.current_mouse, width_m=width, height_m=height)
 
     # -- headless-sufficient placement: redo panel + direct/testing calls ---
@@ -690,15 +699,10 @@ class SEMANTIC_OT_stamp(Operator):
             self._overlay = None
             return
 
-        wall = bpy.data.objects.get(self.object_name)
-        if wall is not None:
-            position_uv = surface_uv_from_world_point(self._surface, world_pt)
-            self._overlay = compute_alignment_overlay(
-                self._surface, wall, position_uv, self._ghost_width, self._ghost_height,
-                subtype=self._ghost_subtype,
-            )
-        else:
-            self._overlay = None
+        position_uv = surface_uv_from_world_point(self._surface, world_pt)
+        self._overlay = _wall_alignment_overlay(
+            self._surface, self.object_name, position_uv, self._ghost_width, self._ghost_height, self._ghost_subtype,
+        )
 
         h_axis = Vector(self._surface.horizontal_axis_world).normalized()
         v_axis = Vector(self._surface.vertical_axis_world).normalized()

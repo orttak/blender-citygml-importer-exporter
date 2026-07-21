@@ -150,9 +150,12 @@ def compute_alignment_overlay(
     height: float,
     subtype: str,
 ) -> AlignmentOverlay:
-    """The one call Draw's and Stamp's ``draw_callback``s make each redraw:
-    gather ``wall_obj``'s existing openings, build the candidate's own
-    footprint, and run both of ticket 01's classifications against them."""
+    """The one call Draw's and Stamp's operators make to compute the overlay
+    for a candidate footprint - Draw calls it fresh every ``draw_callback``,
+    Stamp calls it once per mouse-move/placement and caches the result for
+    ``draw_callback`` to render - and: gather ``wall_obj``'s existing
+    openings, build the candidate's own footprint, and run both of ticket
+    01's classifications against them."""
     neighbours = gather_same_wall_neighbours(surface, wall_obj)
     candidate = candidate_rect(surface, position_uv, width, height, subtype)
     matches = classify_alignment(candidate, neighbours, wall_bounds(surface))
