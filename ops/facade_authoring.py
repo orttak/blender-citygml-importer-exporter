@@ -39,6 +39,7 @@ from ..Openings_Cutter.Openings_Cutter import (
     project_opening_cutter_mouse_to_plane,
     resolve_opening_cutter_snap_mouse,
 )
+from ..shared.facade_alignment_overlay import compute_alignment_overlay, draw_alignment_overlay
 from ..shared.facade_placement import (
     DEFAULT_WINDOW_DEPTH,
     FacadeElementDefinition,
@@ -244,6 +245,7 @@ class CGML_OT_facade_draw(Operator):
     start_mouse = None
     current_mouse = None
     _start_world = None
+    _current_world = None
     snap_cache = None
     current_snap_active = False
 
@@ -303,6 +305,7 @@ class CGML_OT_facade_draw(Operator):
         self._surface = surface
         self.start_mouse = None
         self._start_world = None
+        self._current_world = None
         self.snap_cache = build_opening_cutter_snap_cache(context)
         self.current_mouse, self.snap_cache, self.current_snap_active = resolve_opening_cutter_snap_mouse(
             context, (event.mouse_region_x, event.mouse_region_y), snap_cache=self.snap_cache,
@@ -319,9 +322,22 @@ class CGML_OT_facade_draw(Operator):
             context.area.tag_redraw()
 
         if event.type == 'MOUSEMOVE':
-            self.current_mouse, self.snap_cache, self.current_snap_active = resolve_opening_cutter_snap_mouse(
-                context, (event.mouse_region_x, event.mouse_region_y), snap_cache=self.snap_cache,
-            )
+            mouse_xy = (event.mouse_region_x, event.mouse_region_y)
+            if self.start_mouse is not None:
+                # Dragging: also project onto the surface plane every move
+                # (not just at release) so the alignment overlay's candidate
+                # rect - and its live width/height readout - track the drag
+                # continuously instead of only appearing at the end.
+                self._current_world, self.current_mouse, self.snap_cache, self.current_snap_active = (
+                    project_opening_cutter_mouse_to_plane(
+                        context, mouse_xy, self._surface.origin_world, self._surface.normal_world,
+                        snap_cache=self.snap_cache,
+                    )
+                )
+            else:
+                self.current_mouse, self.snap_cache, self.current_snap_active = resolve_opening_cutter_snap_mouse(
+                    context, mouse_xy, snap_cache=self.snap_cache,
+                )
             return {'RUNNING_MODAL'}
 
         if event.type in {'ESC', 'RIGHTMOUSE'}:
@@ -339,6 +355,7 @@ class CGML_OT_facade_draw(Operator):
                 return {'CANCELLED'}
             self.start_mouse = resolved_mouse
             self._start_world = world_pt
+            self._current_world = world_pt
             self.current_mouse = resolved_mouse
             return {'RUNNING_MODAL'}
 
@@ -404,8 +421,25 @@ class CGML_OT_facade_draw(Operator):
             gpu.state.line_width_set(1.0)
             gpu.state.blend_set("NONE")
 
+        self._draw_alignment_overlay(context)
+
         if self.current_snap_active:
             draw_opening_cutter_snap_marker(self.current_mouse)
+
+    def _draw_alignment_overlay(self, context):
+        """Alignment guides + neighbour-distance + live size, while
+        dragging (ticket 02) - reuses the shared render helper so Stamp
+        (ticket 03) draws identically instead of re-deriving this."""
+        if self._start_world is None or self._current_world is None:
+            return
+        wall = bpy.data.objects.get(self.object_name)
+        if wall is None:
+            return
+        position_uv, width, height = surface_rect_from_drag(self._surface, self._start_world, self._current_world)
+        overlay = compute_alignment_overlay(
+            self._surface, wall, position_uv, width, height, subtype=self.semantic_type,
+        )
+        draw_alignment_overlay(context, overlay, self.current_mouse, width_m=width, height_m=height)
 
     # -- headless-sufficient placement: redo panel + direct/testing calls ---
     def execute(self, context):
