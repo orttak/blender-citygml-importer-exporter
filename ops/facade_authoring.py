@@ -574,7 +574,9 @@ class SEMANTIC_OT_stamp(Operator):
     _source_name = ""
     _ghost_width = 0.0
     _ghost_height = 0.0
+    _ghost_subtype = ""
     _ghost_screen_corners = None
+    _overlay = None
     _placed_count = 0
     snap_cache = None
     current_mouse = None
@@ -650,7 +652,9 @@ class SEMANTIC_OT_stamp(Operator):
         self._surface = surface
         self._ghost_width = definition.width
         self._ghost_height = definition.height
+        self._ghost_subtype = definition.semantic_type
         self._ghost_screen_corners = None
+        self._overlay = None
         self._placed_count = 0
         self.object_name = surface.object_name
         self.face_index = surface.face_indices[0]
@@ -672,13 +676,29 @@ class SEMANTIC_OT_stamp(Operator):
     def _update_ghost(self, context, mouse_xy):
         """Recompute the click-follow ghost rectangle (the source Window's
         own measured footprint, centred on the mouse's current projection
-        onto the target plane) as 2D region points for ``draw_callback``."""
+        onto the target plane) as 2D region points for ``draw_callback``, and
+        - reusing Draw's same overlay wiring (ticket 02/03) - the alignment
+        overlay for that same candidate footprint against the target wall's
+        current opening set (including anything stamped earlier this
+        session, since ``gather_same_wall_neighbours`` reads the wall's
+        children live)."""
         world_pt, self.current_mouse, self.snap_cache, self.current_snap_active = project_opening_cutter_mouse_to_plane(
             context, mouse_xy, self._surface.origin_world, self._surface.normal_world, snap_cache=self.snap_cache,
         )
         if world_pt is None:
             self._ghost_screen_corners = None
+            self._overlay = None
             return
+
+        wall = bpy.data.objects.get(self.object_name)
+        if wall is not None:
+            position_uv = surface_uv_from_world_point(self._surface, world_pt)
+            self._overlay = compute_alignment_overlay(
+                self._surface, wall, position_uv, self._ghost_width, self._ghost_height,
+                subtype=self._ghost_subtype,
+            )
+        else:
+            self._overlay = None
 
         h_axis = Vector(self._surface.horizontal_axis_world).normalized()
         v_axis = Vector(self._surface.vertical_axis_world).normalized()
@@ -730,6 +750,11 @@ class SEMANTIC_OT_stamp(Operator):
         print(f"[SEMANTIC_STAMP_TRACE] PLACED #{self._placed_count} {created.name!r} on {self._surface.object_name!r}")
         self.report({'INFO'}, f"Stamped '{created.name}' ({self._placed_count} this session)")
 
+        # Refresh immediately (not just on the next MOUSEMOVE) so a second
+        # click at the same spot - "tık tık" placement - already sees this
+        # click's own placement as a neighbour.
+        self._update_ghost(context, mouse_xy)
+
     def modal(self, context, event):
         if context.area:
             context.area.tag_redraw()
@@ -753,6 +778,7 @@ class SEMANTIC_OT_stamp(Operator):
         self.snap_cache = None
         self.current_snap_active = False
         self._ghost_screen_corners = None
+        self._overlay = None
         if self._handle is not None:
             bpy.types.SpaceView3D.draw_handler_remove(self._handle, 'WINDOW')
             self._handle = None
@@ -773,6 +799,12 @@ class SEMANTIC_OT_stamp(Operator):
             batch.draw(shader)
             gpu.state.line_width_set(1.0)
             gpu.state.blend_set("NONE")
+
+        # Same guides + neighbour-distance label as Draw (ticket 02); no live
+        # size readout - width_m/height_m omitted - since the stamped
+        # element's size is fixed by its captured source, not being dragged.
+        if self._overlay is not None:
+            draw_alignment_overlay(context, self._overlay, self.current_mouse)
 
         if self.current_snap_active:
             draw_opening_cutter_snap_marker(self.current_mouse)
