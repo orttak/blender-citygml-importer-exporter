@@ -45,7 +45,7 @@ from ..shared.facade_placement import (
     DEFAULT_WINDOW_DEPTH,
     FacadeElementDefinition,
     PlacementRequest,
-    definition_from_window_source,
+    definition_from_source_object,
     place_semantic_element,
     surface_rect_from_drag,
     surface_uv_from_world_point,
@@ -561,7 +561,7 @@ class SEMANTIC_OT_stamp(Operator):
     target surfaces, each click producing a new independent placement").
 
     A ghost preview of the source Window's own footprint (its own measured
-    width/height - ``definition_from_window_source``) follows the mouse,
+    width/height - ``definition_from_source_object``) follows the mouse,
     projected onto the target face's plane with the same Openings_Cutter
     snap/mouse-to-plane machinery Draw Window uses. Each left-click places one
     independent copy and pushes its own undo step; Esc/right-click ends the
@@ -662,7 +662,7 @@ class SEMANTIC_OT_stamp(Operator):
             return {'CANCELLED'}
 
         try:
-            definition = definition_from_window_source(source)
+            definition = definition_from_source_object(source)
         except ValueError as e:
             self.report({'ERROR'}, str(e))
             return {'CANCELLED'}

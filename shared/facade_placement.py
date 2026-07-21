@@ -196,7 +196,7 @@ def place_semantic_element(
             raise ValueError("Semantic Stamp requires surface_context and position_world")
         if rotation_override is not None:
             raise ValueError("Window Semantic Stamp does not support rotation_override")
-        definition = definition_from_window_source(source_object)
+        definition = definition_from_source_object(source_object)
         placement = PlacementRequest(
             position_uv=surface_uv_from_world_point(surface_context, position_world),
             size_override=size_override,
@@ -278,7 +278,7 @@ def _source_window_axes(source_object) -> tuple[Vector, Vector, Vector]:
     return Vector(frame.horizontal_axis), Vector(frame.vertical_axis), Vector(frame.normal)
 
 
-def definition_from_window_source(source_object) -> FacadeElementDefinition:
+def definition_from_source_object(source_object) -> FacadeElementDefinition:
     """Read a Window template's dimensions without reading Blender selection.
 
     Width/height/depth are measured by projecting the source's own
