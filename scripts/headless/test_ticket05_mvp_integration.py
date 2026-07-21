@@ -20,8 +20,21 @@ Checklist covered (docs/agent/copy-paste-object-behavioir_ilkSira/issues/
 
 1. "Existing test_facade* headless tests still pass unmodified" - not
    re-asserted here (that's a whole-suite regression run, not a single
-   headless script's job); run separately, see this ticket's memory/PR notes
-   for the command and results.
+   headless script's job); every existing test_facade*.py and
+   test_ticket0{2,3,4}*.py was run unmodified against this diff (each
+   ``blender --background --factory-startup --python scripts/headless/
+   <file>.py``) plus the full ``scripts/tests/unit`` pytest suite (189
+   passed). Three pre-existing failures were found and are unchanged before
+   and after this diff - all outside this feature's own files (verified via
+   ``git log 2df8a9a..HEAD~0 -- <file>`` showing no copy-paste-object-
+   behaviour commit ever touched them), so left alone rather than fixed here:
+   ``test_facade01_placement_kernel.py``'s "export/re-import preserves
+   readable Window glass transparency", ``test_facade04_edit_exit_
+   validation.py``'s two ring/opening auto-sync delta checks, and
+   ``test_facade06_draw_door_floating.py``'s stale "ground-touching Door
+   raises NotImplementedError" expectation (ground-notch Door support has
+   since landed elsewhere, on top of an unrelated in-progress branch of
+   work).
 2. Two Windows placed via the real ``cgml.facade_draw`` operator, then
    ``cgml.align_objects`` between them - both the opening geometry and the
    wall's own interior ring stay paired afterwards.
@@ -31,9 +44,10 @@ Checklist covered (docs/agent/copy-paste-object-behavioir_ilkSira/issues/
    the placement kernel (geometrically identical to an authored pair) with
    their ``cgml_opening_link`` stripped from both the fill objects and the
    wall's ring materials, forcing pairing through the legacy vertex-identity
-   fallback (``shared/ring_opening_sync.py`` pass 2) - proving Align Objects
-   either works (and re-syncs via that fallback) or fails with a clear,
-   specific message, never a silent no-op.
+   fallback (``shared/ring_opening_sync.py`` pass 2) - proving both the
+   underlying ``align_source_to_target`` call and the real
+   ``cgml.align_objects`` operator either work (and re-sync via that
+   fallback) or fail with a clear, specific message, never a silent no-op.
 
 Not automated here (manual-check items, per the ticket's own instruction not
 to pad this with brittle tests):
@@ -128,10 +142,23 @@ def main():
         PlacementRequest,
         place_semantic_element,
     )
+    from citygml_importer_exporter.shared.facade_surface_resolver import resolve_surface_context
     from citygml_importer_exporter.shared.ring_opening_sync import (
         OPENING_LINK_KEY,
         pairs_for_wall_children,
     )
+
+    def check_top_edges_match(label, source, target):
+        check(
+            label,
+            abs(top_z(source) - top_z(target)) < 1e-4,
+            f"source top={top_z(source)} target top={top_z(target)}",
+        )
+
+    def check_pair_synced(label, wall, opening):
+        pair = next((p for p in pairs_for_wall_children(wall) if p.opening is opening), None)
+        check(label, pair is not None and pair.in_sync, f"pair={pair}")
+        return pair
 
     # ======================================================================
     # 1. Two Draw-placed Windows -> Align Objects (real cgml.facade_draw +
@@ -170,16 +197,13 @@ def main():
         op_result = bpy.ops.cgml.align_objects('EXEC_DEFAULT')
         check("Align Objects finishes against the Draw-placed pair", op_result == {'FINISHED'}, str(op_result))
 
-        check(
+        check_top_edges_match(
             "Draw pair: source's top edge now matches target's top edge (opening geometry moved)",
-            abs(top_z(draw_source) - top_z(draw_target)) < 1e-4,
-            f"source top={top_z(draw_source)} target top={top_z(draw_target)}",
+            draw_source, draw_target,
         )
-        draw_pair = next((p for p in pairs_for_wall_children(draw_wall) if p.opening is draw_source), None)
-        check(
+        check_pair_synced(
             "Draw pair: source's wall ring was found and stayed paired (re-cut in sync)",
-            draw_pair is not None and draw_pair.in_sync,
-            f"pair={draw_pair}",
+            draw_wall, draw_source,
         )
 
     # ======================================================================
@@ -252,18 +276,13 @@ def main():
         op_result = bpy.ops.cgml.align_objects('EXEC_DEFAULT')
         check("Align Objects finishes against the Stamp-placed pair", op_result == {'FINISHED'}, str(op_result))
 
-        check(
+        check_top_edges_match(
             "Stamp pair: source's top edge now matches target's top edge (opening geometry moved)",
-            abs(top_z(stamp_source_opening) - top_z(stamp_target_opening)) < 1e-4,
-            f"source top={top_z(stamp_source_opening)} target top={top_z(stamp_target_opening)}",
+            stamp_source_opening, stamp_target_opening,
         )
-        stamp_pair = next(
-            (p for p in pairs_for_wall_children(stamp_wall) if p.opening is stamp_source_opening), None,
-        )
-        check(
+        check_pair_synced(
             "Stamp pair: source's wall ring was found and stayed paired (re-cut in sync)",
-            stamp_pair is not None and stamp_pair.in_sync,
-            f"pair={stamp_pair}",
+            stamp_wall, stamp_source_opening,
         )
 
     # ======================================================================
@@ -273,41 +292,44 @@ def main():
     #    succeed through the legacy vertex-identity fallback (the same path
     #    a real CityGML import - which never mints that link - relies on).
     # ======================================================================
-    legacy_wall = make_wall("legacy_wall", [(0, 0, 0), (10, 0, 0), (10, 0, 4), (0, 0, 4)])
-    ctx = None
-    from citygml_importer_exporter.shared.facade_surface_resolver import resolve_surface_context
-    ctx = resolve_surface_context(legacy_wall, 0)
+    def strip_opening_links(wall, *fills):
+        """Simulate a genuine CityGML import, which never mints
+        cgml_opening_link at all (ADR 0004 D2 only applies to authoring) -
+        clears the link from both a set of fill objects and every ring
+        material on their host wall."""
+        for fill in fills:
+            if OPENING_LINK_KEY in fill.keys():
+                del fill[OPENING_LINK_KEY]
+        for mat in wall.data.materials:
+            if mat.get(OPENING_LINK_KEY):
+                del mat[OPENING_LINK_KEY]
 
-    legacy_source = place_semantic_element(
-        FacadeElementDefinition(semantic_type="Window", width=1.0, height=1.0),
-        ctx, PlacementRequest(position_uv=(0.30, 0.50)),
-    )
-    legacy_target = place_semantic_element(
-        FacadeElementDefinition(semantic_type="Window", width=1.0, height=0.6),
-        ctx, PlacementRequest(position_uv=(0.60, 0.575)),
-    )
+    def place_legacy_pair(wall_name):
+        wall = make_wall(wall_name, [(0, 0, 0), (10, 0, 0), (10, 0, 4), (0, 0, 4)])
+        ctx = resolve_surface_context(wall, 0)
+        source = place_semantic_element(
+            FacadeElementDefinition(semantic_type="Window", width=1.0, height=1.0),
+            ctx, PlacementRequest(position_uv=(0.30, 0.50)),
+        )
+        target = place_semantic_element(
+            FacadeElementDefinition(semantic_type="Window", width=1.0, height=0.6),
+            ctx, PlacementRequest(position_uv=(0.60, 0.575)),
+        )
+        strip_opening_links(wall, source, target)
+        return wall, source, target
 
-    # Strip the authored link from both sides - simulating a genuine CityGML
-    # import, which never mints cgml_opening_link at all (ADR 0004 D2 only
-    # applies to authoring).
-    for fill in (legacy_source, legacy_target):
-        if OPENING_LINK_KEY in fill.keys():
-            del fill[OPENING_LINK_KEY]
-    for mat in legacy_wall.data.materials:
-        if mat.get(OPENING_LINK_KEY):
-            del mat[OPENING_LINK_KEY]
+    # -- 3a. The underlying align_source_to_target call directly, so a
+    #    failure's message text can be inspected (an operator's self.report()
+    #    text isn't retrievable from a headless EXEC_DEFAULT call). --------
+    legacy_wall, legacy_source, legacy_target = place_legacy_pair("legacy_wall")
 
     check(
         "legacy fixture: neither fill carries an opening link (genuinely link-less, not vacuous)",
         not legacy_source.get(OPENING_LINK_KEY) and not legacy_target.get(OPENING_LINK_KEY),
     )
-    pre_align_pair = next(
-        (p for p in pairs_for_wall_children(legacy_wall) if p.opening is legacy_source), None,
-    )
-    check(
+    check_pair_synced(
         "legacy fixture: the vertex-identity fallback alone still pairs the source with its ring",
-        pre_align_pair is not None and pre_align_pair.in_sync,
-        f"pair={pre_align_pair}",
+        legacy_wall, legacy_source,
     )
 
     legacy_source_top_before = top_z(legacy_source)
@@ -316,8 +338,8 @@ def main():
     except ValueError as e:
         message = str(e)
         check(
-            "legacy (link-less) pair: Align Objects fails with a clear, specific message "
-            "(not a silent no-op)",
+            "legacy (link-less) pair: align_source_to_target fails with a clear, specific "
+            "message (not a silent no-op)",
             bool(message.strip()) and (
                 legacy_source.name in message or legacy_target.name in message
                 or "diagonal" in message or "WallSurface" in message
@@ -325,30 +347,52 @@ def main():
             message,
         )
     else:
-        check("legacy (link-less) pair: Align Objects returns a real result, not None", legacy_result is not None)
+        check("legacy (link-less) pair: align_source_to_target returns a real result, not None",
+              legacy_result is not None)
         check(
             "legacy (link-less) pair: the source opening's geometry actually moved (not a silent no-op)",
             abs(top_z(legacy_source) - legacy_source_top_before) > 1e-6,
             f"top before={legacy_source_top_before} after={top_z(legacy_source)}",
         )
-        check(
+        check_top_edges_match(
             "legacy (link-less) pair: source's top edge now matches target's top edge",
-            abs(top_z(legacy_source) - top_z(legacy_target)) < 1e-4,
-            f"source top={top_z(legacy_source)} target top={top_z(legacy_target)}",
+            legacy_source, legacy_target,
         )
         check("legacy (link-less) pair: align_source_to_target reports the ring as synced", legacy_result.synced)
-        post_align_pair = next(
-            (p for p in pairs_for_wall_children(legacy_wall) if p.opening is legacy_source), None,
-        )
-        check(
+        check_pair_synced(
             "legacy (link-less) pair: still paired (via the same vertex-identity fallback) and in sync after align",
-            post_align_pair is not None and post_align_pair.in_sync,
-            f"pair={post_align_pair}",
+            legacy_wall, legacy_source,
         )
         check(
             "legacy (link-less) pair: still no opening link was minted by the align (stays a genuine legacy pair)",
             not legacy_source.get(OPENING_LINK_KEY) and not legacy_target.get(OPENING_LINK_KEY),
         )
+
+    # -- 3b. The same link-less scenario through the real cgml.align_objects
+    #    operator (poll + EXEC_DEFAULT) - proves the user-facing operator
+    #    itself (not just the function it wraps) handles an imported opening,
+    #    matching how parts 1/2 above exercise the real operators. ---------
+    op_legacy_wall, op_legacy_source, op_legacy_target = place_legacy_pair("op_legacy_wall")
+
+    select_only(op_legacy_source, op_legacy_target)
+    check(
+        "Align Objects poll() accepts a link-less (imported-style) opening pair",
+        bpy.ops.cgml.align_objects.poll(),
+    )
+    op_result = bpy.ops.cgml.align_objects('EXEC_DEFAULT')
+    check(
+        "cgml.align_objects operator finishes cleanly against a link-less pair "
+        "(FINISHED, not a silent no-op or crash)",
+        op_result == {'FINISHED'}, str(op_result),
+    )
+    check_top_edges_match(
+        "operator run: link-less source's top edge now matches target's top edge",
+        op_legacy_source, op_legacy_target,
+    )
+    check_pair_synced(
+        "operator run: link-less source's wall ring was found and stayed paired (re-cut in sync)",
+        op_legacy_wall, op_legacy_source,
+    )
 
     if FAILURES:
         print(f"\n[FAIL] ticket 05 (MVP integration and regression) NOT satisfied ({len(FAILURES)} failure(s)):")
