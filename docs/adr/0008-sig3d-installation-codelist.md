@@ -19,7 +19,7 @@ Two facts made this untenable while designing Balcony authoring:
 1. **The project's own reference LoD3 generator disagrees.** `CitySmith`
    (`src/citysmith/semantics.py:32`) writes `bldg:function` `1000` for a
    balcony and `1030` for a chimney, citing the SIG3D codelist. Its fixtures
-   (`CitySmith/tests/CS1_lod3_enhanced.gml`) are real files this addon is
+   (`test_files/Building/CitySmith/CS1_lod3_enhanced.gml`) are real files this addon is
    expected to read.
 2. **Reading them today silently loses the subtype.** `resolve_semantic_type`
    deliberately consults only feature type, `class`, `function`, `usage` and
@@ -81,7 +81,7 @@ codes, and users have already exported files containing them.
 - `_CODE_MATCHES` gains an explicit legacy-alias table, separate from the
   active codelist, so the distinction between "what we write" and "what we
   still understand" is visible in the source rather than implied.
-- Reading `CitySmith/tests/CS1_lod3_enhanced.gml` must yield canonical type
+- Reading `test_files/Building/CitySmith/CS1_lod3_enhanced.gml` must yield canonical type
   `Balcony` for the `function=1000` installation — this is the acceptance
   fixture for the change.
 - ADR 0004's authored-installation export path (`cgml_subtype_origin` absent

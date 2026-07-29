@@ -1,6 +1,11 @@
 # =============================================================================
 # .gitignore - CityGML Importer/Exporter Blender Add-on
 # =============================================================================
+# The CitySmith generator project itself is not part of this add-on. Anchored
+# to the repository root on purpose: an unanchored pattern also swallows
+# test_files/Building/CitySmith/, where its output is tracked as fixtures.
+/CitySmith/
+
 agent-output
 # --- Build artifacts ---
 build/

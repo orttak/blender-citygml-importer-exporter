@@ -1,7 +1,7 @@
 # Balcony authoring design
 
 **Status:** accepted (grilled 2026-07-29)
-**Governs:** `docs/agent/balcony_implementation/issues/01`–`07`
+**Governs:** `docs/agent/balcony_implementation/issues/01`–`08`
 **Sits under:** ADR 0004 (facade authoring), ADR 0008 (installation codelist)
 **Supersedes:** `docs/agent/facade-authoring/issues/07-draw-balcony-installation-strategy.md`
 
@@ -74,7 +74,7 @@ A Balcony is a single `bldg:BuildingInstallation` whose faces all land in one
 written in this scope.
 
 This is what the project's own reference LoD3 output does. In
-`CitySmith/tests/CS1_lod3_enhanced.gml` the balcony is exactly this shape,
+`test_files/Building/CitySmith/CS1_lod3_enhanced.gml` the balcony is exactly this shape,
 while the chimney in the same file uses `boundedBy RoofSurface/WallSurface`
 plus an xlink-only aggregating `lod3Geometry` — both shapes exist in the wild,
 and the addon's exporter already produces the flat one for installations
@@ -363,4 +363,5 @@ Infrastructure first, so the generator and UI never need a workaround:
 | 05 | Balcony generator (solid/glass, component roles) | 02 |
 | 06 | `InstallationStrategy` + Draw Balcony UI | 03, 04, 05 |
 | 07 | Loggia template | 06 |
+| 08 | LoD2-vs-LoD3 authoring parity harness (CitySmith fixtures) | — |
 </content>
