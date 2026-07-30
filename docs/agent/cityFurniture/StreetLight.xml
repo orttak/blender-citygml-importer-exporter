@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CityGML xmlns="http://www.opengis.net/citygml/2.0" xmlns:gml="http://www.opengis.net/gml" xmlns:frn="http://www.opengis.net/citygml/cityfurniture/2.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.opengis.net/citygml/2.0 http://schemas.opengis.net/citygml/2.0/CityGML.xsd">
+  <gml:name>Hamburg Rathaus Street Lamp</gml:name>
+  <gml:boundedBy>
+    <gml:Envelope srsName="EPSG:25832" srsDimension="3">
+      <gml:lowerCorner>565820.595 5933962.633 0.000</gml:lowerCorner>
+      <gml:upperCorner>565820.995 5933963.033 4.300</gml:upperCorner>
+    </gml:Envelope>
+  </gml:boundedBy>
+  <cityObjectMember>
+    <frn:CityFurniture gml:id="street_lamp_rathaus_001">
+      <frn:class>street_lamp</frn:class>
+      <frn:function>lighting</frn:function>
+      <frn:usage>public_illumination</frn:usage>
+      <frn:lod2Geometry>
+        <gml:MultiSurface srsName="EPSG:25832" srsDimension="3">
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565820.795 5933962.833 0.000 565820.762 5933962.891 0.000 565820.762 5933962.891 4.000 565820.795 5933962.833 4.000 565820.795 5933962.833 0.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565820.762 5933962.891 0.000 565820.705 5933962.891 0.000 565820.705 5933962.891 4.000 565820.762 5933962.891 4.000 565820.762 5933962.891 0.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565820.705 5933962.891 0.000 565820.672 5933962.833 0.000 565820.672 5933962.833 4.000 565820.705 5933962.891 4.000 565820.705 5933962.891 0.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565820.672 5933962.833 0.000 565820.705 5933962.775 0.000 565820.705 5933962.775 4.000 565820.672 5933962.833 4.000 565820.672 5933962.833 0.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565820.705 5933962.775 0.000 565820.762 5933962.775 0.000 565820.762 5933962.775 4.000 565820.705 5933962.775 4.000 565820.705 5933962.775 0.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565820.762 5933962.775 0.000 565820.795 5933962.833 0.000 565820.795 5933962.833 4.000 565820.762 5933962.775 4.000 565820.762 5933962.775 0.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565820.795 5933962.833 0.000 565820.762 5933962.891 0.000 565820.705 5933962.891 0.000 565820.672 5933962.833 0.000 565820.705 5933962.775 0.000 565820.762 5933962.775 0.000 565820.795 5933962.833 0.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565820.595 5933962.633 4.000 565820.995 5933962.633 4.000 565820.995 5933963.033 4.000 565820.595 5933963.033 4.000 565820.595 5933962.633 4.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565820.595 5933962.633 4.300 565820.995 5933962.633 4.300 565820.995 5933963.033 4.300 565820.595 5933963.033 4.300 565820.595 5933962.633 4.300</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565820.595 5933962.633 4.000 565820.995 5933962.633 4.000 565820.995 5933962.633 4.300 565820.595 5933962.633 4.300 565820.595 5933962.633 4.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565820.995 5933962.633 4.000 565820.995 5933963.033 4.000 565820.995 5933963.033 4.300 565820.995 5933962.633 4.300 565820.995 5933962.633 4.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565820.995 5933963.033 4.000 565820.595 5933963.033 4.000 565820.595 5933963.033 4.300 565820.995 5933963.033 4.300 565820.995 5933963.033 4.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565820.595 5933963.033 4.000 565820.595 5933962.633 4.000 565820.595 5933962.633 4.300 565820.595 5933963.033 4.300 565820.595 5933963.033 4.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+        </gml:MultiSurface>
+      </frn:lod2Geometry>
+    </frn:CityFurniture>
+  </cityObjectMember>
+</CityGML>

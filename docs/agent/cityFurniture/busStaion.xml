@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CityGML xmlns="http://www.opengis.net/citygml/2.0" xmlns:gml="http://www.opengis.net/gml" xmlns:frn="http://www.opengis.net/citygml/cityfurniture/2.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.opengis.net/citygml/2.0 http://schemas.opengis.net/citygml/2.0/CityGML.xsd">
+  <gml:name>Hamburg Rathaus Bus Stop</gml:name>
+  <gml:boundedBy>
+    <gml:Envelope srsName="EPSG:25832" srsDimension="3">
+      <gml:lowerCorner>565836.795 5933975.083 0.000</gml:lowerCorner>
+      <gml:upperCorner>565840.795 5933976.583 2.500</gml:upperCorner>
+    </gml:Envelope>
+  </gml:boundedBy>
+  <cityObjectMember>
+    <frn:CityFurniture gml:id="bus_stop_rathaus_001">
+      <frn:class>bus_stop</frn:class>
+      <frn:function>public_transport_stop</frn:function>
+      <frn:usage>passenger_waiting</frn:usage>
+      <frn:lod2Geometry>
+        <gml:MultiSurface srsName="urn:ogc:def:crs:EPSG::25832" srsDimension="3">
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565836.795 5933975.083 0.000 565840.795 5933975.083 0.000 565840.795 5933976.583 0.000 565836.795 5933976.583 0.000 565836.795 5933975.083 0.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565836.795 5933975.083 2.500 565840.795 5933975.083 2.500 565840.795 5933976.583 2.500 565836.795 5933976.583 2.500 565836.795 5933975.083 2.500</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565836.795 5933975.083 0.000 565840.795 5933975.083 0.000 565840.795 5933975.083 2.500 565836.795 5933975.083 2.500 565836.795 5933975.083 0.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565840.795 5933975.083 0.000 565840.795 5933976.583 0.000 565840.795 5933976.583 2.500 565840.795 5933975.083 2.500 565840.795 5933975.083 0.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565840.795 5933976.583 0.000 565836.795 5933976.583 0.000 565836.795 5933976.583 2.500 565840.795 5933976.583 2.500 565840.795 5933976.583 0.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+          <gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="3">565836.795 5933976.583 0.000 565836.795 5933975.083 0.000 565836.795 5933975.083 2.500 565836.795 5933976.583 2.500 565836.795 5933976.583 0.000</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>
+        </gml:MultiSurface>
+      </frn:lod2Geometry>
+    </frn:CityFurniture>
+  </cityObjectMember>
+</CityGML>
